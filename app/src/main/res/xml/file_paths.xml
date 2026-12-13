@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- 日志导出写在 cacheDir/logs/ 下 -->
+    <cache-path name="logs" path="logs/" />
+</paths>

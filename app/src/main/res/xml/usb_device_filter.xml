@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 空过滤：任何 USB 设备插入都想被唤起，用于诊断 -->
+</resources>
