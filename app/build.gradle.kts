@@ -6,6 +6,11 @@ plugins {
 
 android {
     namespace = "dev.bot.ineffa.voltear"
+
+    val signingStoreFile = providers.environmentVariable("ANDROID_KEYSTORE_FILE")
+    val signingStorePassword = providers.environmentVariable("ANDROID_KEYSTORE_PASSWORD")
+    val signingKeyAlias = providers.environmentVariable("ANDROID_KEY_ALIAS")
+    val signingKeyPassword = providers.environmentVariable("ANDROID_KEY_PASSWORD")
     compileSdk = 37
 
     defaultConfig {
@@ -16,10 +21,28 @@ android {
         versionName = "3.35.2"
     }
 
+    signingConfigs {
+        if (signingStoreFile.isPresent && signingStorePassword.isPresent &&
+            signingKeyAlias.isPresent && signingKeyPassword.isPresent
+        ) {
+            create("ciRelease") {
+                storeFile = file(signingStoreFile.get())
+                storePassword = signingStorePassword.get()
+                keyAlias = signingKeyAlias.get()
+                keyPassword = signingKeyPassword.get()
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            if (signingStoreFile.isPresent && signingStorePassword.isPresent &&
+                signingKeyAlias.isPresent && signingKeyPassword.isPresent
+            ) {
+                signingConfig = signingConfigs.getByName("ciRelease")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
