@@ -11,7 +11,9 @@ android {
     val signingStorePassword = providers.environmentVariable("ANDROID_KEYSTORE_PASSWORD")
     val signingKeyAlias = providers.environmentVariable("ANDROID_KEY_ALIAS")
     val signingKeyPassword = providers.environmentVariable("ANDROID_KEY_PASSWORD")
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "dev.bot.ineffa.voltear"
@@ -72,15 +74,16 @@ kotlin {
 }
 
 dependencies {
+    implementation(project(":shared"))
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
 
-    implementation("org.jetbrains.compose.runtime:runtime:1.12.2")
-    implementation("org.jetbrains.compose.foundation:foundation:1.12.2")
-    implementation("org.jetbrains.compose.ui:ui:1.12.2")
-    implementation("org.jetbrains.compose.animation:animation:1.12.2")
+    implementation("org.jetbrains.compose.runtime:runtime:1.13.0")
+    implementation("org.jetbrains.compose.foundation:foundation:1.13.0")
+    implementation("org.jetbrains.compose.ui:ui:1.13.0")
+    implementation("org.jetbrains.compose.animation:animation:1.13.0")
 
-    implementation("top.yukonga.miuix.kmp:miuix-ui:0.9.4")
-    implementation("top.yukonga.miuix.kmp:miuix-icons:0.9.4")
+    implementation("top.yukonga.miuix.kmp:miuix-ui:0.9.5-rc06")
+    implementation("top.yukonga.miuix.kmp:miuix-icons-symbol:0.9.5-rc06")
 }

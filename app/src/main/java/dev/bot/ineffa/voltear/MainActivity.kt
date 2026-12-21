@@ -84,18 +84,19 @@ import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.FloatingNavigationBar
 import top.yukonga.miuix.kmp.basic.FloatingNavigationBarItem
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Back
-import top.yukonga.miuix.kmp.icon.extended.ChevronForward
-import top.yukonga.miuix.kmp.icon.extended.Home
-import top.yukonga.miuix.kmp.icon.extended.Info
-import top.yukonga.miuix.kmp.icon.extended.Notes
-import top.yukonga.miuix.kmp.icon.extended.Share
-import top.yukonga.miuix.kmp.icon.extended.SelectAll
-import top.yukonga.miuix.kmp.icon.extended.Delete
+import top.yukonga.miuix.kmp.icon.symbol.Back
+import top.yukonga.miuix.kmp.icon.symbol.ChevronForward
+import top.yukonga.miuix.kmp.icon.symbol.Delete
+import top.yukonga.miuix.kmp.icon.symbol.HomeScreen
+import top.yukonga.miuix.kmp.icon.symbol.Info
+import top.yukonga.miuix.kmp.icon.symbol.Notes
+import top.yukonga.miuix.kmp.icon.symbol.Playlist
+import top.yukonga.miuix.kmp.icon.symbol.SelectAll
+import top.yukonga.miuix.kmp.icon.symbol.Share
+import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.basic.ListPopupColumn
 import top.yukonga.miuix.kmp.basic.PopupPositionProvider
 import top.yukonga.miuix.kmp.basic.DropdownImpl
-import top.yukonga.miuix.kmp.icon.extended.Playlist
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -268,19 +269,19 @@ class MainActivity : ComponentActivity() {
                                 FloatingNavigationBarItem(
                                     selected = page == 0,
                                     onClick = { page = 0 },
-                                    icon = MiuixIcons.Home,
+                                    icon = MiuixIcons.Symbol.HomeScreen.toImageVector(),
                                     label = "设备",
                                 )
                                 FloatingNavigationBarItem(
                                     selected = page == 1,
                                     onClick = { page = 1 },
-                                    icon = MiuixIcons.Playlist,
+                                    icon = MiuixIcons.Symbol.Playlist.toImageVector(),
                                     label = "历史",
                                 )
                                 FloatingNavigationBarItem(
                                     selected = page >= 2,
                                     onClick = { page = 2 },
-                                    icon = MiuixIcons.Info,
+                                    icon = MiuixIcons.Symbol.Info.toImageVector(),
                                     label = "调试",
                                 )
                             }
@@ -334,7 +335,7 @@ private fun TopBarScaffold(
                 if (onBack != null) {
                     IconButton(onClick = onBack) {
                         Icon(
-                            imageVector = MiuixIcons.Back,
+                            imageVector = MiuixIcons.Symbol.Back.toImageVector(),
                             contentDescription = "返回",
                             tint = colors.onSurface,
                         )
@@ -715,14 +716,14 @@ private fun SnapshotViewScreen(
                     selected = emptySet()
                 }) {
                     Icon(
-                        imageVector = MiuixIcons.SelectAll,
+                        imageVector = MiuixIcons.Symbol.SelectAll.toImageVector(),
                         contentDescription = "批量选择",
                         tint = colors.onSurface,
                     )
                 }
                 IconButton(onClick = { confirmingClear = true }) {
                     Icon(
-                        imageVector = MiuixIcons.Delete,
+                        imageVector = MiuixIcons.Symbol.Delete.toImageVector(),
                         contentDescription = "清空历史快照",
                         tint = colors.onSurface,
                     )
@@ -1068,7 +1069,7 @@ private fun DeviceListScreen(onBack: () -> Unit) {
                                 summary = PbProtocol.productName(pid),
                                 endActions = {
                                     Icon(
-                                        imageVector = MiuixIcons.ChevronForward,
+                                        imageVector = MiuixIcons.Symbol.ChevronForward.toImageVector(),
                                         contentDescription = "查看设备信息",
                                         modifier = Modifier.size(16.dp),
                                         tint = colors.onSurfaceVariantSummary,
@@ -1567,7 +1568,7 @@ private fun SnapshotEmptyState() {
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Icon(
-                imageVector = MiuixIcons.Notes,
+                imageVector = MiuixIcons.Symbol.Notes.toImageVector(),
                 contentDescription = null,
                 tint = colors.onSurfaceVariantSummary.copy(alpha = 0.35f),
                 modifier = Modifier.size(72.dp),
@@ -1690,14 +1691,14 @@ private fun SnapshotDetailScreen(connectionId: Long, onBack: () -> Unit, onDelet
                 // 删除的危险性由确认对话框里的 error 红承担，不必在图标上再喊一次。
                 IconButton(onClick = { showShareMenu = true }) {
                     Icon(
-                        imageVector = MiuixIcons.Share,
+                        imageVector = MiuixIcons.Symbol.Share.toImageVector(),
                         contentDescription = "分享",
                         tint = colors.onSurface,
                     )
                 }
                 IconButton(onClick = { confirmDel = true }) {
                     Icon(
-                        imageVector = MiuixIcons.Delete,
+                        imageVector = MiuixIcons.Symbol.Delete.toImageVector(),
                         contentDescription = "删除",
                         tint = colors.onSurface,
                     )
