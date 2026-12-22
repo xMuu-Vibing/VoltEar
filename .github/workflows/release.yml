@@ -1,4 +1,4 @@
-name: Android Release
+name: Release
 
 on:
   push:
@@ -6,10 +6,10 @@ on:
       - 'v*'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
+  build-android:
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
@@ -55,21 +55,104 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: ./gradlew --no-daemon assembleRelease
+        run: ./gradlew --no-daemon :app:assembleRelease
 
-      - name: Rename APK for release
+      - name: Stage APK for release
         shell: bash
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           apk="$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' | head -n 1)"
-          cp "$apk" "app/build/outputs/apk/release/VoltEar_${version}.apk"
-
-      - name: Publish APK to GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: app/build/outputs/apk/release/VoltEar_*.apk
+          if [[ -z "$apk" ]]; then
+            echo "ERROR: No release APK found" >&2
+            exit 1
+          fi
+          mkdir -p release-artifacts
+          cp "$apk" "release-artifacts/VoltEar_${version}.apk"
 
       - name: Remove signing key
         if: always()
         run: rm -rf "$RUNNER_TEMP/voltear-signing"
+
+      - name: Upload Android release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: release-artifacts/VoltEar_*.apk
+          retention-days: 1
+          if-no-files-found: error
+
+  build-web:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Verify release tag matches app version
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag_version="${GITHUB_REF_NAME#v}"
+          toml_version="$(sed -n 's/^app-version-name = "\([^"]*\)".*/\1/p' gradle/libs.versions.toml | head -n 1)"
+          if [[ -z "$toml_version" ]]; then
+            echo "ERROR: app-version-name not found in gradle/libs.versions.toml" >&2
+            exit 1
+          fi
+          if [[ "$tag_version" != "$toml_version" ]]; then
+            echo "ERROR: Tag version ($tag_version) does not match gradle/libs.versions.toml app-version-name ($toml_version)" >&2
+            exit 1
+          fi
+          echo "Verified release version: $toml_version"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build WasmJS distribution
+        run: ./gradlew --no-daemon :shared:wasmJsBrowserDistribution
+
+      - name: Package web distribution
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          rm -rf web-stage release-artifacts
+          mkdir -p web-stage release-artifacts
+          cp -r shared/build/dist/wasmJs/productionExecutable/. web-stage/
+          find web-stage -name '*.map' -delete
+          sed -i "s|src=\"shared\\.js\"|src=\"shared.js?v=${version}\"|g" web-stage/index.html
+          grep -q "shared.js?v=${version}" web-stage/index.html
+          tar -czf "release-artifacts/VoltEar_web_${version}.tar.gz" -C web-stage .
+
+      - name: Upload web release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-web
+          path: release-artifacts/VoltEar_web_*.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: [build-android, build-web]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: |
+            release-artifacts/VoltEar_*.apk
+            release-artifacts/VoltEar_web_*.tar.gz
