@@ -26,15 +26,33 @@ jobs:
         with:
           gradle-version: '9.6.0'
 
-      - name: Build snapshot APK
+      - name: Decode signing key
         shell: bash
         run: |
           set -euo pipefail
-          gradle --no-daemon assembleDebug
+          mkdir -p "$RUNNER_TEMP/voltear-signing"
+          printf '%s' '${{ secrets.ANDROID_KEYSTORE_BASE64 }}' | base64 --decode \
+            > "$RUNNER_TEMP/voltear-signing/voltear.jks"
+          chmod 600 "$RUNNER_TEMP/voltear-signing/voltear.jks"
+
+      - name: Build signed snapshot APK
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/voltear-signing/voltear.jks
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          gradle --no-daemon assembleRelease
           version="$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n 1)"
           short_sha="${GITHUB_SHA:0:7}"
           mkdir -p snapshot
-          cp app/build/outputs/apk/debug/*.apk "snapshot/VoltEar_${version}-snapshot-${short_sha}.apk"
+          cp app/build/outputs/apk/release/*.apk "snapshot/VoltEar_${version}-snapshot-${short_sha}.apk"
+
+      - name: Remove signing key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/voltear-signing"
 
       - name: Upload snapshot artifact
         uses: actions/upload-artifact@v4
