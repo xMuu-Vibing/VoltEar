@@ -84,3 +84,7 @@
 - `ANDROID_KEY_PASSWORD`
 
 签名文件只在 Runner 临时目录中解码，构建结束后删除。
+
+## 相关文档
+
+- [协议同步与更新流程](protocol-sync.md)
