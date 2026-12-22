@@ -1,4 +1,4 @@
-name: Android CI
+name: CI
 
 on:
   pull_request:
@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  debug-build:
+  build-and-test:
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
@@ -20,12 +20,18 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '9.6.0'
 
-      - name: Build debug APK
-        run: gradle --no-daemon assembleDebug
+      - name: Run shared unit tests
+        run: ./gradlew --no-daemon :shared:testAndroidHostTest
+
+      - name: Build WasmJS distribution
+        run: ./gradlew --no-daemon :shared:wasmJsBrowserDistribution
+
+      - name: Build Android debug APK
+        run: ./gradlew --no-daemon :app:assembleDebug
+
+      - name: Build Android release APK
+        run: ./gradlew --no-daemon :app:assembleRelease
