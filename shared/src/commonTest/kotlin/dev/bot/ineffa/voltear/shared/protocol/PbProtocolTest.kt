@@ -262,7 +262,7 @@ class PbProtocolTest {
         assertEquals("-", PbProtocol.parseBatteryCode("ATLD12E5W99HHK").productionDate)
         assertEquals("-", PbProtocol.parseBatteryCode("ATLD1215A99HHK").productionDate)
         assertEquals("-", PbProtocol.parseBatteryCode("ATLD1").productionDate)
-        assertEquals(PbProtocol.BatteryCodeInfo("-", "-", "-"), PbProtocol.parseBatteryCode("ATL"))
+        assertEquals(PbProtocol.Companion.BatteryCodeInfo("-", "-", "-"), PbProtocol.parseBatteryCode("ATL"))
     }
 
     @Test
