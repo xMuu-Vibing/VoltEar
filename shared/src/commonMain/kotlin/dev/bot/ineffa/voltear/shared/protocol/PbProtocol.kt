@@ -79,6 +79,7 @@ class PbProtocol private constructor() {
             0x2140, 0x2150, 0x2141, 0x2142, 0x2151,
             0x2102, 0x2146, 0x2147, 0x2144, 0x2145,
             0x2160, 0x2143, 0x2103, 0x2121, 0x2120,
+            0x214A, 0x2170, 0x2131, 0x2171,
         )
 
         /** 忽略虚拟设备（midimanager），优先匹配 ch9347，否则退回首个非虚拟设备。 */
@@ -277,16 +278,20 @@ class PbProtocol private constructor() {
             0x2141 to "LPB200NS",
             0x2142 to "PB200NS",
             0x2151 to "WPB050S",
-            0x2102 to "LRPB200P",
+            0x2102 to "LRPB250P",
             0x2146 to "PB200SE",
             0x2147 to "WPB100PS",
             0x2144 to "LPB100M",
             0x2145 to "LPB200M",
             0x2160 to "PB100N",
             0x2143 to "LPB200L",
+            0x2103 to "PB200U-NS",
+            0x2121 to "LPB200-JD",
             0x2120 to "LPB200NCS",
-            0x2103 to "PB200UNS",
-            0x2121 to "LPB200-JD"
+            0x214A to "LRPB1055",
+            0x2170 to "LPB260SE",
+            0x2131 to "BP01S",
+            0x2171 to "LRPB100N",
         )
 
         private val PRODUCT_NAME: Map<String, String> = mapOf(
@@ -443,57 +448,104 @@ class PbProtocol private constructor() {
             "LSJY_T03" to "SP786288SF",
             "LSJY_T04" to "SP995662SF",
             "EVE1_038" to "136079GS3",
-            "EVE1_028" to "1260BOCL",
+            "EVE1_028" to "1260B0CL",
             "EVE1_037" to "126280GS3",
             "EVE1_021" to "786288GS",
             "EVE1_022" to "995662GS",
+            "EVE1_041" to "A54270GS",
             "ATLD_HHK" to "506578B",
-            "6FC1_6P1" to "486578S"
+            "6FC1_6P1" to "486578S",
+            "LWN2_AH2" to "506578",
+            "LWN2_AF7" to "C16280BA",
+            "LWN2_AE9" to "606072A",
+            "LWN3_AH8" to "5351B4",
+            "LWN3_GGD" to "5351B4",
+            "BAKB_045M" to "B21700CB-45M",
         )
 
-        /** 生产日期码：年 A=2020 起；月 1-9 / A=10 B=11 C=12；日 1-9 / A 起顺延。解不出打「-」。 */
+        private const val DATE_YEAR_TABLE = "ABCDEFGHJKLMNPRSTVWXY123456789"
+        private const val DATE_MONTH_TABLE = "123456789ABC"
+        private const val DATE_DAY_TABLE = "123456789ABCDEFGHJKLMNPRSTVWXY0"
+
+        private val LWN_REGEX = Regex("^LWN[23]([A-Z])([A-Z])([A-Z0-9]{3})-[A-Z0-9]([A-Z0-9]{3})[0-9]{5}[A-Z0-9]{2}[HL]$")
+        private val BAKB_REGEX = Regex("^BAKB([A-Z])([A-Z])([A-Z0-9]{3})-([A-Z0-9]{4})[0-9]{7}$")
+
+        private fun daysInMonth(year: Int, month: Int): Int = when (month) {
+            1, 3, 5, 7, 8, 10, 12 -> 31
+            4, 6, 9, 11 -> 30
+            2 -> if ((year % 4 == 0 && year % 100 != 0) || year % 400 == 0) 29 else 28
+            else -> 0
+        }
+
+        /**
+         * 生产日期码（GB/T 45565-2025 附录 A）：
+         * - 年份：30 年循环，A=2020，跳过 I/O/Q/U/Z，后接 1-9（2041-2049）；
+         * - 月份：1-9 / A=10 / B=11 / C=12；
+         * - 日期：1-9 / A-Y（跳过 I/O/Q/U/Z）=10-30 / 0=31，并校验当月实际天数与闰年。
+         * 无法解析时返回「-」。
+         */
         private fun parseProductionDate(dateCode: String): String {
-            val dc = dateCode.replace(" ", "")
-            if (dc.length < 3) return "-"
-            val y = dc[0].uppercaseChar()
-            val m = dc[1].uppercaseChar()
-            val d = dc[2].uppercaseChar()
-            if (y < 'A' || y > 'Z') return "-"
-            val year = 2020 + (y - 'A')
-            val month = when {
-                m in '1'..'9' -> m - '0'
-                m == 'A' -> 10
-                m == 'B' -> 11
-                m == 'C' -> 12
-                else -> return "-"
-            }
-            val day = when {
-                d in '1'..'9' -> d - '0'
-                d in 'A'..'V' -> 10 + (d - 'A')
-                else -> return "-"
-            }
-            if (month !in 1..12 || day !in 1..31) return "-"
+            val dc = dateCode.replace(Regex("\\s+"), "").uppercase()
+            if (dc.length != 3) return "-"
+            val yearIdx = DATE_YEAR_TABLE.indexOf(dc[0])
+            val monthIdx = DATE_MONTH_TABLE.indexOf(dc[1])
+            val dayIdx = DATE_DAY_TABLE.indexOf(dc[2])
+            if (yearIdx < 0 || monthIdx < 0 || dayIdx < 0) return "-"
+            val year = 2020 + yearIdx
+            val month = monthIdx + 1
+            val day = dayIdx + 1
+            if (day > daysInMonth(year, month)) return "-"
             return "$year/${month.toString().padStart(2, '0')}/${day.toString().padStart(2, '0')}"
         }
 
-        /** LSJY：按空格与连字符切分，从第 5 段起找长度 2-3 的字母数字段作为型号码。 */
-        private fun lsjyModel(code: String): String {
+        /** LSJY：优先按空格/连字符切分从第 5 段起取 2-3 位字母数字码；否则回退至官网连字符后提取逻辑。 */
+        private fun lsjyModel(code: String, compact: String): String {
             val parts = code.split(Regex("[\\s-]+"))
             for (i in 4 until parts.size) {
                 val part = parts[i]
                 if (part.length in 2..3 && part.all { it.isLetterOrDigit() }) return part.uppercase()
             }
+            val hyphenIndex = compact.indexOf('-')
+            if (compact.length >= 15 && hyphenIndex > 0) {
+                val afterHyphen = compact.substring(hyphenIndex + 1)
+                val match = Regex("^[\\d\\s]*([A-Z0-9]{2,3})", RegexOption.IGNORE_CASE).find(afterHyphen)
+                if (match != null) return match.groupValues[1].uppercase()
+            }
             return ""
         }
 
-        /** EVE1：从第 5 段起找三位纯数字段作为规格码。 */
-        private fun eve1Model(code: String): String {
+        /** EVE1：优先按空格/连字符切分从第 5 段起取 3 位纯数字码；否则回退至官网连字符后前 3 位数字逻辑。 */
+        private fun eve1Model(code: String, compact: String): String {
             val parts = code.split(Regex("[\\s-]+"))
             for (i in 4 until parts.size) {
                 val part = parts[i]
                 if (part.length == 3 && part.all { it.isDigit() }) return part
             }
+            val hyphenIndex = compact.indexOf('-')
+            if (compact.length >= 14 && hyphenIndex > 0) {
+                val afterHyphen = compact.substring(hyphenIndex + 1)
+                val match = Regex("^(\\d{3})").find(afterHyphen)
+                if (match != null) return match.groupValues[1]
+            }
             return ""
+        }
+
+        private fun parseLWNCode(upperCompact: String, mfc: String, manufacturer: String): BatteryCodeInfo {
+            val match = LWN_REGEX.matchEntire(upperCompact)
+                ?: return BatteryCodeInfo(manufacturer, "暂未确定", "-")
+            val dateCode = match.groupValues[3]
+            val modelCode = match.groupValues[4]
+            val model = BATTERY_MODEL["${mfc}_$modelCode"] ?: "暂未确定"
+            return BatteryCodeInfo(manufacturer, model, parseProductionDate(dateCode))
+        }
+
+        private fun parseBAKBCode(upperCompact: String, manufacturer: String): BatteryCodeInfo {
+            val match = BAKB_REGEX.matchEntire(upperCompact)
+                ?: return BatteryCodeInfo(manufacturer, "暂未确定", "-")
+            val dateCode = match.groupValues[3]
+            val modelCode = match.groupValues[4]
+            val model = BATTERY_MODEL["BAKB_$modelCode"] ?: modelCode
+            return BatteryCodeInfo(manufacturer, model, parseProductionDate(dateCode))
         }
 
         /**
@@ -502,19 +554,25 @@ class PbProtocol private constructor() {
          * 查不到的型号码原样返回；厂商码不认识时打「未知厂商(XXXX)」，不猜。
          */
         fun parseBatteryCode(code: String): BatteryCodeInfo {
-            if (code.length < 4) return BatteryCodeInfo("-", "-", "-")
-            val mfc = code.substring(0, 4).uppercase()
-            val dateCode = if (code.length >= 9) code.substring(6, 9) else ""
+            val compact = code.replace(Regex("\\s+"), "")
+            if (compact.length < 4) return BatteryCodeInfo("-", "-", "-")
+            val mfc = compact.substring(0, 4).uppercase()
+            val manufacturer = BATTERY_MANUFACTURER[mfc] ?: ("未知厂商($mfc)")
+            when (mfc) {
+                "LWN2", "LWN3" -> return parseLWNCode(compact.uppercase(), mfc, manufacturer)
+                "BAKB" -> return parseBAKBCode(compact.uppercase(), manufacturer)
+                "GFC1" -> return BatteryCodeInfo(manufacturer, "暂未确定", "-")
+            }
+            val dateCode = if (compact.length >= 9) compact.substring(6, 9) else ""
             val modelCode: String = when (mfc) {
-                "ATLD" -> if (code.length >= 14) code.substring(11, 14) else ""
-                "EVPS" -> if (code.length >= 11) code[10].toString().uppercase() else ""
-                "6FC1" -> if (code.length >= 13) code.substring(10, 13) else ""
-                "LSJY" -> lsjyModel(code)
-                "EVE1" -> eve1Model(code)
+                "ATLD" -> if (compact.length >= 14) compact.substring(11, 14).uppercase() else ""
+                "EVPS" -> if (compact.length >= 11) compact[10].toString().uppercase() else ""
+                "6FC1" -> if (compact.length >= 13) compact.substring(10, 13).uppercase() else ""
+                "LSJY" -> lsjyModel(code, compact)
+                "EVE1" -> eve1Model(code, compact)
                 else -> ""
             }
-            val manufacturer = BATTERY_MANUFACTURER[mfc] ?: ("未知厂商(" + mfc + ")")
-            val model = BATTERY_MODEL[mfc + "_" + modelCode] ?: (if (modelCode.isEmpty()) "-" else modelCode)
+            val model = BATTERY_MODEL["${mfc}_$modelCode"] ?: (if (modelCode.isEmpty()) "-" else modelCode)
             return BatteryCodeInfo(manufacturer, model, parseProductionDate(dateCode))
         }
 
