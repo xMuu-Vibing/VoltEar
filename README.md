@@ -1,96 +1,31 @@
 # VoltEar
 
-VoltEar 是一款基于 Compose Multiplatform 的设备诊断与数据记录工具，面向通过 USB MIDI 连接的酷态科移动电源。它通过共享的 `:shared` 模块支持 Android（`:app`）与 Web/Wasm 两个目标平台，将协议数据解析并展示为设备信息、电池状态、异常记录与历史快照。
+VoltEar 是一款面向酷态科（CUKTECH）移动电源的跨平台设备诊断与数据记录工具，支持 **Android** 与 **桌面浏览器 Web 版**。将移动电源通过 USB MIDI 接入后，VoltEar 可以把原始设备状态整理为清晰易读的仪表盘、电芯明细、异常诊断和历史快照。
 
-## 它能做什么
+## 核心功能
 
-- 自动发现支持双向 MIDI 通信的设备，并建立连接
-- 读取型号、产品信息、固件版本和硬件版本
-- 展示电压、电流、SOC、SOH、循环次数和温度
-- 读取电芯电压、电池编码、生产时间和设备时间
-- 解析异常记录，便于定位设备状态和通信问题
-- 保存连接快照，支持导出 JSON、Markdown 和文本摘要
-- 记录带时间戳的协议收发日志，支持导出以便调试和问题复现
-- 在 Android 端通过 USB MIDI 设备接入通知自动响应设备连接
+- **实时电气与电池监测**：顶部仪表盘集中呈现 SOC 百分比、剩余/满充容量（mAh）与健康度（SOH）；概览卡片实时显示电压、电流与充放电状态、电芯及 MOS 温度、循环次数、故障次数和电芯压差。
+- **单节电芯与电池溯源**：逐节展示电芯电压可视化色条（红 / 橙 / 绿状态分级）；读取并自动解析电池编码（识别电芯厂商、型号与生产日期）、生产编码、设备时间与生产时间。
+- **固件信息与异常诊断**：读取硬件、BOOT、APP 版本与串并联规格；完整解析设备保存的异常记录，按严重度分级并还原温度、电流、电芯电压或采样断线等现场数据，且明确区分「无异常记录」「读取失败」「状态不明」。
+- **历史连接快照与导出**：每次连接自动留存快照，同一次连接反复刷新时原地更新、不刷屏重复记录；支持完整详情查看、单条与批量删除、清空确认，以及一键导出 **Markdown** 与 **JSON**。
+- **支持型号速查与通信日志**：内置 15 款酷态科已知型号检索与进入读取模式指引；提供带时间戳的通信日志查看与导出，方便排查连接问题与复现异常。
 
-VoltEar 通过 Android MIDI API 或浏览器 Web MIDI API 收发厂商 SysEx 数据。应用不会替代设备固件，但在连接与全量查询时会发送 `0x56` 指令校准设备内部 RTC 时间戳；其余操作主要用于监测、读取和记录。
+## 产品特点
 
-## 使用条件
+- **多端统一、自适应排版**：同时支持 Android（USB OTG 直连）与桌面浏览器 Web 版（免安装即用）；窄屏采用底部浮动导航，宽屏自动切换侧边导航栏，深浅色随系统自适应。
+- **如实呈现、不编造数据**：未读取、缺失或无法解码的字段一律明确标注，不用 `0` 或假值冒充有效数据。
+- **安全克制、透明校时**：不会替换设备固件或修改充放电策略，仅在连接与全量查询时同步校准设备内部时钟（以确保异常记录时间戳准确），其余操作均为读取与本地记录。
+- **纯本地存储**：历史快照与日志全部保存在本机，不上传云端；存储写入失败时会明确提示，不伪装成功。
 
-- Android 端需要设备支持 USB host，系统版本为 Android 7.0（API 24）或更高
-- Web/Wasm 端需要使用支持 Web MIDI API 的桌面浏览器（如 Chromium 内核浏览器）
-- 目标设备需要通过 USB 暴露双向 MIDI 接口
-- 当前协议适配面向酷态科移动电源，设备识别会优先匹配 CH9347 相关接口
+## 使用方式
 
-连接设备后打开 VoltEar，应用会自动扫描 MIDI 设备。进入设备页后可以查看实时数据、刷新查询、查看历史快照和导出记录。
+- **Android 端**：需要 Android 7.0 及以上版本且支持 USB Host（OTG）。将酷态科移动电源切入读取模式（通常为连续按 5 次设备按键）并通过数据线连接手机，支持插线自动唤起、自动发现与断线重连。
+- **Web 端**：使用支持 Web MIDI API 的桌面浏览器（如 Chrome、Edge 等 Chromium 内核浏览器），打开页面后授予 MIDI 与 SysEx 访问权限即可连接读取。
 
-## 技术栈
+## 构建与开发
 
-- Kotlin 2.5.0（Compose Multiplatform 多平台架构：`:shared` + `:app` + Web/Wasm）
-- Compose Multiplatform 1.13.0
-- Miuix KMP 0.9.5-rc06（`miuix-ui`、`miuix-icons-symbol`）
-- `kotlinx-coroutines` 1.10.2、`kotlinx-datetime` 0.7.1
-- AndroidX Core KTX 1.13.1、Activity Compose 1.13.0、Lifecycle Runtime KTX 2.8.7
-- Android Gradle Plugin 9.5.3、Gradle Wrapper 9.6.0
-- Android `compileSdk` 37（`minorApiLevel` 2），`minSdk` 24，`targetSdk` 36
-- Java/Kotlin JVM target 11
-
-## 构建与测试
-
-项目使用 Gradle Kotlin DSL、版本目录（`gradle/libs.versions.toml`）以及内置 Gradle Wrapper（`./gradlew`）。需要 JDK 17 或更高版本、Android SDK（Android 构建）以及可用的网络连接来下载依赖。
-
-运行共享模块单元测试：
-
-```bash
-./gradlew :shared:testAndroidHostTest
-```
-
-构建 Web/Wasm 发行产物：
-
-```bash
-./gradlew :shared:wasmJsBrowserDistribution
-```
-
-构建 Android Debug APK：
-
-```bash
-./gradlew :app:assembleDebug
-```
-
-构建 Android Release APK：
-
-```bash
-./gradlew :app:assembleRelease
-```
-
-Android APK 输出目录为 `app/build/outputs/apk/`，Web/Wasm 输出目录为 `shared/build/dist/wasmJs/productionExecutable/`。仓库没有提交签名密钥，Release 签名应通过本地安全配置或 CI Secrets 注入。
-
-## 项目结构
-
-- `gradle/libs.versions.toml` 版本目录，统一管理应用版本号、SDK 与依赖版本
-- `gradle/wrapper/`、`gradlew`、`gradlew.bat` Gradle 9.6.0 Wrapper
-- `shared/src/commonMain` 跨平台协议解析、会话状态机、快照模型、平台抽象与 Miuix 界面
-- `shared/src/androidMain` Android USB-MIDI 传输与平台服务（快照持久化、分享导出、返回键处理）
-- `shared/src/wasmJsMain` Web MIDI 传输、Web 平台服务（`localStorage`、文件下载）与 `index.html` 入口
-- `shared/src/commonTest` 协议与快照模型的跨平台单元测试
-- `app/src/main/java/dev/bot/ineffa/voltear/CmpActivity.kt` Android 唯一启动入口（挂载 `VoltEarApp`）
-- `app/src/main/res` Android 资源、主题、文件共享路径和收紧后的 USB MIDI 设备过滤器
-- `app/build.gradle.kts` / `shared/build.gradle.kts` 构建配置（含由 `libs.versions.toml` 自动生成 `AppInfo.kt` 的 `generateAppInfo` 任务）
-- `.github/workflows` CI、Snapshot 与 Release 工作流
-
-## CI 与发布
-
-CI 工作流分 `android` 与 `wasm` 两个并行任务且不读取签名 Secrets：`android` 使用单次 `./gradlew` 执行 `:shared:testAndroidHostTest` 和未签名的 `:app:assembleRelease`；`wasm` 在 Pull Request 仅验证 `:shared:compileKotlinWasmJs`，推送 `main` 时构建完整的 `:shared:wasmJsBrowserDistribution`。Snapshot 工作流与打 `v*` tag 的 Release 工作流才会读取签名材料构建签名 APK；Release 工作流会在构建前校验 tag 版本与 `gradle/libs.versions.toml` 中的 `app-version-name` 是否一致。
-
-推荐将以下内容配置为 GitHub Actions Secrets：
-
-- `ANDROID_KEYSTORE_BASE64`
-- `ANDROID_KEYSTORE_PASSWORD`
-- `ANDROID_KEY_ALIAS`
-- `ANDROID_KEY_PASSWORD`
-
-签名文件只在 Runner 临时目录中解码，构建结束后删除。
+环境要求、构建测试命令、技术栈与发布流程请见 [构建与发布指南](docs/building.md)。
 
 ## 许可
 
-本项目基于 [Apache License 2.0](LICENSE) 开源。第三方依赖许可证文本位于 `app/src/main/assets/licenses/`，并在应用内「关于 → 第三方许可」页面提供完整正文查看。
+本项目基于 [Apache License 2.0](LICENSE) 开源。所使用第三方开源组件的清单与完整许可证正文（含 Apache-2.0 与 MIT）可在应用内「关于 → 第三方许可」页面查看。
