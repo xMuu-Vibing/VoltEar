@@ -80,7 +80,7 @@ Android APK 输出目录为 `app/build/outputs/apk/`，Web/Wasm 输出目录为 
 
 ## CI 与发布
 
-Pull Request 与推送 `main` 的 CI 工作流使用 `./gradlew` 执行 `:shared:testAndroidHostTest`、`:shared:wasmJsBrowserDistribution`、`:app:assembleDebug` 和未签名的 `:app:assembleRelease`，不读取签名 Secrets。Snapshot 工作流与打 `v*` tag 的 Release 工作流才会读取签名材料构建签名 APK；Release 工作流会在构建前校验 tag 版本与 `gradle/libs.versions.toml` 中的 `app-version-name` 是否一致。
+CI 工作流分 `android` 与 `wasm` 两个并行任务且不读取签名 Secrets：`android` 使用单次 `./gradlew` 执行 `:shared:testAndroidHostTest` 和未签名的 `:app:assembleRelease`；`wasm` 在 Pull Request 仅验证 `:shared:compileKotlinWasmJs`，推送 `main` 时构建完整的 `:shared:wasmJsBrowserDistribution`。Snapshot 工作流与打 `v*` tag 的 Release 工作流才会读取签名材料构建签名 APK；Release 工作流会在构建前校验 tag 版本与 `gradle/libs.versions.toml` 中的 `app-version-name` 是否一致。
 
 推荐将以下内容配置为 GitHub Actions Secrets：
 
