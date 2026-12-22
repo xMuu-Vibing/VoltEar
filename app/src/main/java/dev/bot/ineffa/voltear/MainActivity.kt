@@ -237,12 +237,13 @@ class MainActivity : ComponentActivity() {
                         )
                         2 -> DebugScreen(
                             onOpenLog = { page = 3 },
-                            onOpenLicenses = { page = 4 },
                             onOpenDevices = { page = 5 },
+                            onOpenAbout = { page = 7 },
                         )
                         3 -> LogViewScreen(onBack = { page = 2 })
                         4 -> LicenseScreen(onBack = { page = 2 })
                         5 -> DeviceListScreen(onBack = { page = 2 })
+                        7 -> AboutScreen(onOpenLicenses = { page = 4 }, onBack = { page = 2 })
                         else -> SnapshotDetailScreen(
                             connectionId = detailId,
                             onBack = { page = 1 },
@@ -351,8 +352,8 @@ private fun TopBarScaffold(
 @Composable
 private fun DebugScreen(
     onOpenLog: () -> Unit,
-    onOpenLicenses: () -> Unit,
     onOpenDevices: () -> Unit,
+    onOpenAbout: () -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
     val ts = MiuixTheme.textStyles
@@ -411,7 +412,41 @@ private fun DebugScreen(
             }
 
             Spacer(Modifier.height(16.dp))
-            GroupTitle("版本信息")
+            GroupTitle("关于")
+            Spacer(Modifier.height(8.dp))
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                cornerRadius = 16.dp,
+                insideMargin = PaddingValues(vertical = 2.dp),
+            ) {
+                BasicComponent(
+                    title = "关于 VoltEar",
+                    summary = "版本信息与开源许可",
+                    onClick = onOpenAbout,
+                )
+            }
+
+            Spacer(Modifier.height(120.dp))
+        }
+    }
+}
+
+
+@Composable
+private fun AboutScreen(onOpenLicenses: () -> Unit, onBack: () -> Unit) {
+    val scrollState = rememberScrollState()
+
+    TopBarScaffold(title = "关于", onBack = onBack) { scrollBehavior ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .nestedScroll(scrollBehavior.nestedScrollConnection)
+                .verticalScroll(scrollState)
+                .padding(horizontal = 12.dp),
+        ) {
+            Spacer(Modifier.height(16.dp))
+
+            GroupTitle("App 版本信息")
             Spacer(Modifier.height(8.dp))
             Card(
                 modifier = Modifier.fillMaxWidth(),
