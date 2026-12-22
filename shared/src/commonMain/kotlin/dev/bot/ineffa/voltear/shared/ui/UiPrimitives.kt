@@ -418,9 +418,11 @@ fun ChipCard(
 @Composable
 fun KVCard(
     title: String,
-    chip: String,
     rows: List<Pair<String, String>>,
     modifier: Modifier = Modifier,
+    chip: String? = null,
+    chipContainerColor: Color = MiuixTheme.colorScheme.secondaryContainer,
+    chipContentColor: Color = MiuixTheme.colorScheme.onSecondaryContainer,
 ) {
     val colors = MiuixTheme.colorScheme
     val ts = MiuixTheme.textStyles
@@ -440,8 +442,14 @@ fun KVCard(
                     fontWeight = FontWeight.Medium,
                     color = colors.onSurface,
                 )
-                Spacer(Modifier.weight(1f))
-                Chip(chip)
+                if (!chip.isNullOrEmpty()) {
+                    Spacer(Modifier.weight(1f))
+                    Chip(
+                        label = chip,
+                        containerColor = chipContainerColor,
+                        contentColor = chipContentColor,
+                    )
+                }
             }
             Spacer(Modifier.height(10.dp))
             rows.forEachIndexed { index, (key, value) ->
@@ -567,6 +575,12 @@ internal fun formatVoltageMv(mv: Int): String {
 
 internal fun formatProductIdHex(productId: Int): String =
     "0x" + (productId and 0xFFFF).toString(16).uppercase().padStart(4, '0')
+
+internal fun formatPowerW(voltageMv: Int, currentMa: Int): String {
+    val microWatts = abs(voltageMv.toLong() * currentMa.toLong())
+    val tenths = (microWatts + 50_000L) / 100_000L
+    return "${tenths / 10}.${tenths % 10} W"
+}
 
 internal fun formatByteHex(code: Int): String =
     "0x" + (code and 0xFF).toString(16).uppercase().padStart(2, '0')
