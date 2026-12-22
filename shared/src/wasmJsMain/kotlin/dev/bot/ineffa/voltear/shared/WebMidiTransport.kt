@@ -36,6 +36,21 @@ class WebMidiTransport : MidiTransport {
                 receiver.onMessage(hexToBytes(hex))
             }
         }
+        try {
+            suspendCoroutine<Unit> { continuation ->
+                openMidiPorts(
+                    input = inputPort,
+                    output = outputPort,
+                    onSuccess = { continuation.resume(Unit) },
+                    onFailure = { message ->
+                        continuation.resumeWithException(IllegalStateException(message))
+                    },
+                )
+            }
+        } catch (e: Throwable) {
+            releasePorts()
+            throw e
+        }
     }
 
     override suspend fun send(data: ByteArray) {
@@ -92,7 +107,8 @@ private fun requestMidiAccess(
 )
 
 @OptIn(ExperimentalWasmJsInterop::class)
-private fun midiInputCount(access: JsAny): Int = js("Array.from(access.inputs.values()).length")
+private fun midiInputCount(access: JsAny): Int =
+    js("Array.from(access.inputs.values()).filter(p => !p.state || p.state === 'connected').length")
 
 @OptIn(ExperimentalWasmJsInterop::class)
 private fun midiDeviceDescriptor(access: JsAny, index: Int): MidiDeviceDescriptor {
@@ -113,7 +129,7 @@ private fun midiDeviceDescriptor(access: JsAny, index: Int): MidiDeviceDescripto
 
 @OptIn(ExperimentalWasmJsInterop::class)
 private fun midiDeviceFields(access: JsAny, index: Int): String = js(
-    """(() => { const i = Array.from(access.inputs.values())[index]; if (!i) return ''; const outputs = Array.from(access.outputs.values()); const iName = (i.name || '').trim(); const iMfc = (i.manufacturer || '').trim(); const norm = s => (s || '').trim().toLowerCase().replace(/[\s_-]*(midi\s*)?(in|out|input|output)$/i, '').trim(); const iNorm = norm(iName); const o = outputs.find(p => p.id && p.id === i.id) || outputs.find(p => iNorm !== '' && norm(p.name) === iNorm && (p.manufacturer || '').trim() === iMfc) || outputs.find(p => (p.name || '').trim() === iName && (p.manufacturer || '').trim() === iMfc) || null; return [i.id || '', o ? (o.id || '') : '', iName, iMfc, iName].join('\u0001'); })()""",
+    """(() => { const inputs = Array.from(access.inputs.values()).filter(p => !p.state || p.state === 'connected'); const i = inputs[index]; if (!i) return ''; const outputs = Array.from(access.outputs.values()).filter(p => !p.state || p.state === 'connected'); const iName = (i.name || '').trim(); const iMfc = (i.manufacturer || '').trim(); const norm = s => (s || '').trim().toLowerCase().replace(/[\s_-]*(midi\s*)?(in|out|input|output)$/i, '').trim(); const iNorm = norm(iName); const o = outputs.find(p => p.id && p.id === i.id) || outputs.find(p => iNorm !== '' && norm(p.name) === iNorm && (p.manufacturer || '').trim() === iMfc) || outputs.find(p => (p.name || '').trim() === iName && (p.manufacturer || '').trim() === iMfc) || ((inputs.length === 1 && outputs.length === 1) ? outputs[0] : null); const oName = o ? (o.name || '').trim() : ''; const product = (oName !== '' && oName !== iName) ? oName : iName; return [i.id || '', o ? (o.id || '') : '', iName, iMfc, product].join('\u0001'); })()""",
 )
 
 @OptIn(ExperimentalWasmJsInterop::class)
@@ -124,6 +140,16 @@ private fun midiInputPort(access: JsAny, id: String): JsAny? = js(
 @OptIn(ExperimentalWasmJsInterop::class)
 private fun midiOutputPort(access: JsAny, id: String): JsAny? = js(
     """Array.from(access.outputs.values()).find(p => p.id === id) || null""",
+)
+
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun openMidiPorts(
+    input: JsAny,
+    output: JsAny,
+    onSuccess: () -> Unit,
+    onFailure: (String) -> Unit,
+): Unit = js(
+    """(() => { const openOne = p => (p && typeof p.open === 'function') ? Promise.resolve(p.open()) : Promise.resolve(); Promise.all(output === input ? [openOne(input)] : [openOne(input), openOne(output)]).then(() => onSuccess()).catch(error => onFailure((error && error.message) || 'Failed to open Web MIDI ports')); })()""",
 )
 
 @OptIn(ExperimentalWasmJsInterop::class)

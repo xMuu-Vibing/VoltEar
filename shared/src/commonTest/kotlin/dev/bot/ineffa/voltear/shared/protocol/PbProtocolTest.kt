@@ -232,8 +232,16 @@ class PbProtocolTest {
         assertEquals("506578B", atld.model)
         assertEquals("2024/05/10", atld.productionDate)
 
-        val endOfYear = PbProtocol.parseBatteryCode("ATLD12FCV99HHK")
+        val endOfYear = PbProtocol.parseBatteryCode("ATLD12FC099HHK")
         assertEquals("2025/12/31", endOfYear.productionDate)
+        assertEquals("2025/12/27", PbProtocol.parseBatteryCode("ATLD12FCV99HHK").productionDate)
+        assertEquals("2024/05/28", PbProtocol.parseBatteryCode("ATLD12E5W99HHK").productionDate)
+        assertEquals("2041/05/10", PbProtocol.parseBatteryCode("ATLD1215A99HHK").productionDate)
+        assertEquals("2024/02/29", PbProtocol.parseBatteryCode("ATLD12E2X99HHK").productionDate)
+
+        val atldSpaced = PbProtocol.parseBatteryCode("ATLD 12 E5A 99 HHK")
+        assertEquals("506578B", atldSpaced.model)
+        assertEquals("2024/05/10", atldSpaced.productionDate)
 
         val evps = PbProtocol.parseBatteryCode("EVPS12E5A9C")
         assertEquals("安徽利维能动力电池有限公司", evps.manufacturer)
@@ -245,10 +253,56 @@ class PbProtocolTest {
         assertEquals("SP1260110SW", lsjy.model)
         assertEquals("2024/05/10", lsjy.productionDate)
 
+        val lsjyHyphen = PbProtocol.parseBatteryCode("LSJY12E5A-00T0812345")
+        assertEquals("SP1260110SW", lsjyHyphen.model)
+        assertEquals("2024/05/10", lsjyHyphen.productionDate)
+
         val eve = PbProtocol.parseBatteryCode("EVE1-1E5A-99-00-038")
         assertEquals("惠州亿纬锂能股份有限公司", eve.manufacturer)
         assertEquals("136079GS3", eve.model)
         assertEquals("2024/05/10", eve.productionDate)
+
+        assertEquals("1260B0CL", PbProtocol.parseBatteryCode("EVE1-1E5A-99-00-028").model)
+        val eveHyphen = PbProtocol.parseBatteryCode("EVE112E5A-04112345")
+        assertEquals("A54270GS", eveHyphen.model)
+        assertEquals("2024/05/10", eveHyphen.productionDate)
+
+        val lwn2Ah2 = PbProtocol.parseBatteryCode("LWN2ABE5A-0AH212345ABH")
+        assertEquals("惠州锂威新能源科技有限公司", lwn2Ah2.manufacturer)
+        assertEquals("506578", lwn2Ah2.model)
+        assertEquals("2024/05/10", lwn2Ah2.productionDate)
+        assertEquals("C16280BA", PbProtocol.parseBatteryCode("LWN2ABE5A-0AF712345ABL").model)
+        assertEquals("606072A", PbProtocol.parseBatteryCode("LWN2ABE5A-0AE912345ABH").model)
+        val lwn2Unknown = PbProtocol.parseBatteryCode("LWN2ABE5A-0ZZZ12345ABH")
+        assertEquals("暂未确定", lwn2Unknown.model)
+        assertEquals("2024/05/10", lwn2Unknown.productionDate)
+        val lwn2Malformed = PbProtocol.parseBatteryCode("LWN2BADFORMAT")
+        assertEquals("暂未确定", lwn2Malformed.model)
+        assertEquals("-", lwn2Malformed.productionDate)
+
+        val lwn3Ah8 = PbProtocol.parseBatteryCode("LWN3ABE5A-0AH812345ABH")
+        assertEquals("浙江锂威能源科技有限公司", lwn3Ah8.manufacturer)
+        assertEquals("5351B4", lwn3Ah8.model)
+        assertEquals("2024/05/10", lwn3Ah8.productionDate)
+        val lwn3Ggd = PbProtocol.parseBatteryCode("LWN3ABE5A-0GGD12345ABL")
+        assertEquals("5351B4", lwn3Ggd.model)
+        assertEquals("2024/05/10", lwn3Ggd.productionDate)
+
+        val bakbKnown = PbProtocol.parseBatteryCode("BAKBABE5A-045M1234567")
+        assertEquals("郑州比克电池有限公司", bakbKnown.manufacturer)
+        assertEquals("B21700CB-45M", bakbKnown.model)
+        assertEquals("2024/05/10", bakbKnown.productionDate)
+        val bakbUnknown = PbProtocol.parseBatteryCode("BAKBABE5A-999Z1234567")
+        assertEquals("999Z", bakbUnknown.model)
+        assertEquals("2024/05/10", bakbUnknown.productionDate)
+        val bakbMalformed = PbProtocol.parseBatteryCode("BAKBBADFORMAT")
+        assertEquals("暂未确定", bakbMalformed.model)
+        assertEquals("-", bakbMalformed.productionDate)
+
+        val gfc1 = PbProtocol.parseBatteryCode("GFC112E5A99000")
+        assertEquals("惠州赣锋锂电科技有限公司", gfc1.manufacturer)
+        assertEquals("暂未确定", gfc1.model)
+        assertEquals("-", gfc1.productionDate)
 
         val gfc = PbProtocol.parseBatteryCode("6FC112E5A96P1")
         assertEquals("惠州赣锋锂电科技有限公司", gfc.manufacturer)
@@ -262,9 +316,15 @@ class PbProtocolTest {
 
         assertEquals("-", PbProtocol.parseBatteryCode("ATLD12E0A99HHK").productionDate)
         assertEquals("-", PbProtocol.parseBatteryCode("ATLD12EDA99HHK").productionDate)
-        assertEquals("-", PbProtocol.parseBatteryCode("ATLD12E5099HHK").productionDate)
-        assertEquals("-", PbProtocol.parseBatteryCode("ATLD12E5W99HHK").productionDate)
-        assertEquals("-", PbProtocol.parseBatteryCode("ATLD1215A99HHK").productionDate)
+        assertEquals("-", PbProtocol.parseBatteryCode("ATLD12I5A99HHK").productionDate)
+        assertEquals("-", PbProtocol.parseBatteryCode("ATLD1205A99HHK").productionDate)
+        assertEquals("-", PbProtocol.parseBatteryCode("ATLD12E5I99HHK").productionDate)
+        assertEquals("-", PbProtocol.parseBatteryCode("ATLD12E5O99HHK").productionDate)
+        assertEquals("-", PbProtocol.parseBatteryCode("ATLD12E5Q99HHK").productionDate)
+        assertEquals("-", PbProtocol.parseBatteryCode("ATLD12E5U99HHK").productionDate)
+        assertEquals("-", PbProtocol.parseBatteryCode("ATLD12E5Z99HHK").productionDate)
+        assertEquals("-", PbProtocol.parseBatteryCode("ATLD12F2X99HHK").productionDate)
+        assertEquals("-", PbProtocol.parseBatteryCode("ATLD12E4099HHK").productionDate)
         assertEquals("-", PbProtocol.parseBatteryCode("ATLD1").productionDate)
         assertEquals(PbProtocol.Companion.BatteryCodeInfo("-", "-", "-"), PbProtocol.parseBatteryCode("ATL"))
     }
@@ -333,9 +393,102 @@ class PbProtocolTest {
 
         assertNull(PbProtocol.findPreferredDevice(emptyList()))
         assertNull(PbProtocol.findPreferredDevice(listOf(virtual, virtualCh9347)))
-        assertEquals(ch9347, PbProtocol.findPreferredDevice(listOf(virtual, other, ch9347)))
+        val ktkupt = MidiDeviceDescriptor(id = "k", name = "CUKTECH PB", manufacturer = "Zimi")
+        assertEquals(ch9347, PbProtocol.findPreferredDevice(listOf(virtual, other, ktkupt, ch9347)))
+        assertEquals(ktkupt, PbProtocol.findPreferredDevice(listOf(virtual, other, ktkupt)))
         assertEquals(other, PbProtocol.findPreferredDevice(listOf(virtual, other)))
-        assertEquals(15, PbProtocol.SUPPORTED_PRODUCT_IDS.size)
+        assertEquals(TransportMode.CH9347, PbProtocol.detectTransportMode(ch9347))
+        assertEquals(
+            TransportMode.CH9347,
+            PbProtocol.detectTransportMode(MidiDeviceDescriptor(id = "c2", name = "usb ch9347 port")),
+        )
+        assertEquals(TransportMode.KTKUPT, PbProtocol.detectTransportMode(ktkupt))
+        assertEquals(
+            TransportMode.KTKUPT,
+            PbProtocol.detectTransportMode(MidiDeviceDescriptor(id = "k2", name = "KTKUPT MIDI")),
+        )
+        assertEquals(TransportMode.KTKUPT, PbProtocol.detectTransportMode(other))
+        assertEquals(19, PbProtocol.SUPPORTED_PRODUCT_IDS.size)
         assertTrue(0x2121 in PbProtocol.SUPPORTED_PRODUCT_IDS)
+        assertTrue(0x214A in PbProtocol.SUPPORTED_PRODUCT_IDS)
+        assertTrue(0x2170 in PbProtocol.SUPPORTED_PRODUCT_IDS)
+        assertTrue(0x2131 in PbProtocol.SUPPORTED_PRODUCT_IDS)
+        assertTrue(0x2171 in PbProtocol.SUPPORTED_PRODUCT_IDS)
+        assertEquals("LRPB250P", PbProtocol.modelName(0x2102))
+        assertEquals("PB200U-NS", PbProtocol.modelName(0x2103))
+        assertEquals("LRPB1055", PbProtocol.modelName(0x214A))
+        assertEquals("LPB260SE", PbProtocol.modelName(0x2170))
+        assertEquals("BP01S", PbProtocol.modelName(0x2131))
+        assertEquals("LRPB100N", PbProtocol.modelName(0x2171))
+    }
+
+    @Test
+    fun ktkuptSysexRoundTripChunkingAndExactBitPacking() {
+        assertContentEquals(
+            byteArrayOf(0xF0.toByte(), 0x00, 0x22, 0x21, 0x00, 0x00, 0xF7.toByte()),
+            PbProtocol.buildKtkUptInit(),
+        )
+        assertContentEquals(
+            byteArrayOf(0xF0.toByte(), 0x00, 0x22, 0x21, 0x02, 0x11, 0x10, 0x25, 0x5A, 0xF7.toByte()),
+            PbProtocol.wrapKtkUptSysex(byteArrayOf(0xA5.toByte(), 0x5A)),
+        )
+        assertContentEquals(
+            byteArrayOf(
+                0xF0.toByte(), 0x00, 0x22, 0x21, 0x03, 0x11,
+                0x04, 0x00, 0x7F, 0x10, 0x2A, 0x00, 0xF7.toByte(),
+            ),
+            PbProtocol.wrapKtkUptSysex(byteArrayOf(0x00, 0xFF.toByte(), 0xAA.toByte())),
+        )
+
+        val samples = listOf(
+            ByteArray(0),
+            byteArrayOf(0xA5.toByte()),
+            byteArrayOf(0xA5.toByte(), 0x5A, 0xAA.toByte(), 0xFF.toByte(), 0x00),
+            ByteArray(256) { it.toByte() },
+            ByteArray(512) { (it * 7 + 3).toByte() },
+        )
+        for (sample in samples) {
+            val chunks = PbProtocol.wrapKtkUptSysexChunks(sample)
+            val stream = chunks.fold(ByteArray(0)) { acc, chunk -> acc + chunk }
+
+            val wholeUnwrapper = PbProtocol.VendorSysexUnwrapper(TransportMode.KTKUPT)
+            val wholePlain = mutableListOf<ByteArray>()
+            wholeUnwrapper.feed(stream, 0, stream.size, wholePlain)
+            assertContentEquals(sample, wholePlain.fold(ByteArray(0)) { acc, c -> acc + c })
+
+            val byteUnwrapper = PbProtocol.VendorSysexUnwrapper(TransportMode.KTKUPT)
+            val bytePlain = mutableListOf<ByteArray>()
+            for (i in stream.indices) {
+                byteUnwrapper.feed(stream, i, 1, bytePlain)
+            }
+            assertContentEquals(sample, bytePlain.fold(ByteArray(0)) { acc, c -> acc + c })
+        }
+
+        assertFailsWith<IllegalArgumentException> {
+            PbProtocol.wrapKtkUptSysexChunks(ByteArray(513))
+        }
+
+        // Control frame (cmd == 0x00) separated into ctrls; data frames (cmd != 0x00) emitted to plain.
+        val initAck = PbProtocol.buildKtkUptInit()
+        val initAckWithPayload = PbProtocol.wrapKtkUptSysex(byteArrayOf(0x01, 0x82.toByte()), cmd = PbProtocol.KTKUPT_CMD_INIT)
+        val dataFrame = PbProtocol.buildFrame(PbProtocol.CMD_DYNAMIC_INFO, byteArrayOf(0x09, 0xAB.toByte()))
+        val wrappedData = PbProtocol.wrapKtkUptSysex(dataFrame, cmd = PbProtocol.KTKUPT_CMD_DATA)
+        val customCmdData = PbProtocol.wrapKtkUptSysex(byteArrayOf(0x12, 0x34), cmd = 0x22)
+        val mixed = initAck + initAckWithPayload + wrappedData + customCmdData
+
+        val unwrapper = PbProtocol.VendorSysexUnwrapper(TransportMode.KTKUPT)
+        val plain = mutableListOf<ByteArray>()
+        val ctrls = mutableListOf<PbProtocol.VendorSysexUnwrapper.Ctrl>()
+        unwrapper.feed(mixed, 0, mixed.size, plain, ctrls)
+
+        assertEquals(2, ctrls.size)
+        assertEquals(PbProtocol.KTKUPT_CMD_INIT, ctrls[0].type)
+        assertEquals(0, ctrls[0].payload.size)
+        assertEquals(PbProtocol.KTKUPT_CMD_INIT, ctrls[1].type)
+        assertContentEquals(byteArrayOf(0x01, 0x82.toByte()), ctrls[1].payload)
+        assertContentEquals(
+            dataFrame + byteArrayOf(0x12, 0x34),
+            plain.fold(ByteArray(0)) { acc, c -> acc + c },
+        )
     }
 }

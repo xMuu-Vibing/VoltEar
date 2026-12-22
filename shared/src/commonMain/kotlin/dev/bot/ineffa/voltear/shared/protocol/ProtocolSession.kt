@@ -72,6 +72,7 @@ class ProtocolSession(
     private val listener: Listener,
     private val probeDelayMs: Long = 600L,
     private val crcPolicy: CrcPolicy = CrcPolicy.COMPAT_STRICT_CRITICAL,
+    private val ktkuptInitTimeoutMs: Long = 600L,
 ) {
     interface Listener {
         fun onState(state: State)
@@ -109,9 +110,12 @@ class ProtocolSession(
     private val requestMutex = Mutex()
     private val closeMutex = Mutex()
     private val pendingMutex = Mutex()
+    private val rxStateMutex = Mutex()
     private val parser = PbProtocol.Parser()
     private val unwrapper = PbProtocol.VendorSysexUnwrapper()
 
+    @Volatile private var activeTransportMode: TransportMode = TransportMode.CH9347
+    @Volatile private var pendingKtkUptInit: CompletableDeferred<Boolean>? = null
     @Volatile private var pendingCommand = -1
     @Volatile private var pendingResponse: CompletableDeferred<DispatchedFrame?>? = null
     @Volatile private var activeRxChannel: Channel<ByteArray>? = null
@@ -132,14 +136,19 @@ class ProtocolSession(
         if (isDisposed) return false
 
         setState(State.CONNECTING)
-        parser.reset()
-        unwrapper.reset()
+        val detectedMode = PbProtocol.detectTransportMode(device)
+        rxStateMutex.withLock {
+            activeTransportMode = detectedMode
+            parser.reset()
+            unwrapper.reset(detectedMode)
+        }
         rxCallbacks = 0
         rxBytes = 0L
         cellSeriesCount = 0
         lastFaultCount = -1
         pendingMutex.withLock {
             timeoutStreak = 0
+            pendingKtkUptInit = null
         }
 
         val channel = Channel<ByteArray>(Channel.UNLIMITED)
@@ -165,29 +174,63 @@ class ProtocolSession(
             }
 
             setState(State.CONNECTED)
-            listener.onLog("MIDI 通道已建立")
+            listener.onLog("MIDI 通道已建立 · 识别通道模式：${detectedMode.label}")
 
-            val ctrlPayload = PbProtocol.randomCtrlPayload(9)
-            val ctrl = PbProtocol.buildVendorCtrl(0x55, ctrlPayload, 9)
-            listener.onLog("初始化探针 · 发 0x55 控制帧 ${PbProtocol.hex(ctrl, 0, ctrl.size)}")
-            try {
-                transport.send(ctrl)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                val reason = "初始化探针发送失败: ${e.message ?: e::class.simpleName}"
-                listener.onLog(reason)
-                close(reason)
-                return false
+            if (detectedMode == TransportMode.CH9347) {
+                if (!sendCh9347InitProbe()) return false
+            } else {
+                val initAck = CompletableDeferred<Boolean>()
+                val initRegistered = pendingMutex.withLock {
+                    if (!sessionOpen || isDisposed) {
+                        false
+                    } else {
+                        pendingKtkUptInit = initAck
+                        true
+                    }
+                }
+                if (!initRegistered) return false
+
+                val initPacket = PbProtocol.buildKtkUptInit()
+                listener.onLog("初始化探针 · KTKUPT 发 0x00 探测帧 ${PbProtocol.hex(initPacket, 0, initPacket.size)}")
+                try {
+                    transport.send(initPacket)
+                } catch (e: CancellationException) {
+                    clearPendingKtkUptInitIfCurrent(initAck)
+                    throw e
+                } catch (e: Throwable) {
+                    clearPendingKtkUptInitIfCurrent(initAck)
+                    val reason = "初始化探针发送失败: ${e.message ?: e::class.simpleName}"
+                    listener.onLog(reason)
+                    close(reason)
+                    return false
+                }
+
+                val acked = try {
+                    withTimeoutOrNull(ktkuptInitTimeoutMs) { initAck.await() } == true
+                } finally {
+                    clearPendingKtkUptInitIfCurrent(initAck)
+                }
+                if (isDisposed || !sessionOpen) return false
+
+                if (acked) {
+                    listener.onLog(
+                        "初始化探针 · KTKUPT 已应答（期间接收回调 $rxCallbacks 次 / 共 ${rxBytes}B）",
+                    )
+                    val settleDelayMs = minOf(probeDelayMs.coerceAtLeast(0L), 300L)
+                    if (settleDelayMs > 0L) {
+                        delay(settleDelayMs)
+                    }
+                    if (isDisposed || !sessionOpen) return false
+                } else {
+                    listener.onLog("初始化探针 · KTKUPT ${ktkuptInitTimeoutMs}ms 内无应答，回退尝试 CH9347 模式")
+                    rxStateMutex.withLock {
+                        activeTransportMode = TransportMode.CH9347
+                        unwrapper.reset(TransportMode.CH9347)
+                        parser.reset()
+                    }
+                    if (!sendCh9347InitProbe()) return false
+                }
             }
-            if (probeDelayMs > 0L) {
-                delay(probeDelayMs)
-            }
-            if (isDisposed || !sessionOpen) return false
-            listener.onLog(
-                "初始化探针 · 已等待 ${probeDelayMs.coerceAtLeast(0L)}ms · " +
-                    "期间接收回调 $rxCallbacks 次 / 共 ${rxBytes}B",
-            )
 
             val nonce = PbProtocol.randomNonce()
             listener.onLog("握手 · 发 0x60 random=${PbProtocol.hex(nonce, 0, nonce.size)}")
@@ -230,7 +273,7 @@ class ProtocolSession(
 
             pendingMutex.withLock { timeoutStreak = 0 }
             setState(State.AUTHED)
-            listener.onLog("认证通过 · 开始查询设备信息")
+            listener.onLog("认证通过 · 通道 ${activeTransportMode.label} · 开始查询设备信息")
             true
         } catch (e: CancellationException) {
             close()
@@ -317,16 +360,21 @@ class ProtocolSession(
 
     fun state(): State = currentState
 
+    fun transportMode(): TransportMode = activeTransportMode
+
     suspend fun close(reason: String = "") = closeMutex.withLock {
         sessionOpen = false
-        val pending = pendingMutex.withLock {
+        val (pending, initWaiter) = pendingMutex.withLock {
             val deferred = pendingResponse
             pendingResponse = null
             pendingCommand = -1
+            val init = pendingKtkUptInit
+            pendingKtkUptInit = null
             timeoutStreak = 0
-            deferred
+            deferred to init
         }
         pending?.complete(null)
+        initWaiter?.complete(false)
 
         val channel = activeRxChannel
         activeRxChannel = null
@@ -361,7 +409,10 @@ class ProtocolSession(
         val pending = pendingResponse
         pendingResponse = null
         pendingCommand = -1
+        val initWaiter = pendingKtkUptInit
+        pendingKtkUptInit = null
         pending?.complete(null)
+        initWaiter?.complete(false)
 
         val channel = activeRxChannel
         activeRxChannel = null
@@ -379,6 +430,39 @@ class ProtocolSession(
         }
     }
 
+    private suspend fun sendCh9347InitProbe(): Boolean {
+        val ctrlPayload = PbProtocol.randomCtrlPayload(9)
+        val ctrl = PbProtocol.buildVendorCtrl(0x55, ctrlPayload, 9)
+        listener.onLog("初始化探针 · CH9347 发 0x55 控制帧 ${PbProtocol.hex(ctrl, 0, ctrl.size)}")
+        try {
+            transport.send(ctrl)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            val reason = "初始化探针发送失败: ${e.message ?: e::class.simpleName}"
+            listener.onLog(reason)
+            close(reason)
+            return false
+        }
+        if (probeDelayMs > 0L) {
+            delay(probeDelayMs)
+        }
+        if (isDisposed || !sessionOpen) return false
+        listener.onLog(
+            "初始化探针 · 已等待 ${probeDelayMs.coerceAtLeast(0L)}ms · " +
+                "期间接收回调 $rxCallbacks 次 / 共 ${rxBytes}B",
+        )
+        return true
+    }
+
+    private suspend fun clearPendingKtkUptInitIfCurrent(waiter: CompletableDeferred<Boolean>) {
+        pendingMutex.withLock {
+            if (pendingKtkUptInit === waiter) {
+                pendingKtkUptInit = null
+            }
+        }
+    }
+
     private suspend fun request(
         command: Int,
         data: ByteArray?,
@@ -386,7 +470,8 @@ class ProtocolSession(
     ): DispatchedFrame? = requestMutex.withLock {
         if (!sessionOpen || isDisposed) return@withLock null
         val frame = PbProtocol.buildFrame(command, data)
-        val payload = PbProtocol.wrapVendorSysex(frame)
+        val mode = activeTransportMode
+        val packets = PbProtocol.wrapSysexPackets(frame, mode)
         val response = CompletableDeferred<DispatchedFrame?>()
 
         val registered = pendingMutex.withLock {
@@ -401,12 +486,20 @@ class ProtocolSession(
         if (!registered) return@withLock null
 
         try {
-            transport.send(payload)
+            for ((index, packet) in packets.withIndex()) {
+                if (index > 0 && mode == TransportMode.CH9347) {
+                    delay(10L)
+                }
+                transport.send(packet)
+            }
+            val totalWrapped = packets.sumOf { it.size }
+            val firstPacket = packets.first()
             val framePreview = PbProtocol.hex(frame, 0, minOf(frame.size, 20)) +
                 if (frame.size > 20) " …(${frame.size}B)" else ""
-            val sysexPreview = PbProtocol.hex(payload, 0, minOf(payload.size, 24)) +
-                if (payload.size > 24) " …" else ""
-            listener.onLog("TX $framePreview  → 封装 ${payload.size}B: $sysexPreview")
+            val sysexPreview = PbProtocol.hex(firstPacket, 0, minOf(firstPacket.size, 24)) +
+                if (firstPacket.size > 24 || packets.size > 1) " …" else ""
+            val chunkInfo = if (packets.size > 1) "/${packets.size}片" else ""
+            listener.onLog("TX [${mode.label}] $framePreview  → 封装 ${totalWrapped}B$chunkInfo: $sysexPreview")
         } catch (e: CancellationException) {
             clearPendingIfCurrent(response)
             throw e
@@ -575,21 +668,37 @@ class ProtocolSession(
 
         val plain = ArrayList<ByteArray>()
         val ctrls = ArrayList<PbProtocol.VendorSysexUnwrapper.Ctrl>()
-        unwrapper.feed(bytes, 0, bytes.size, plain, ctrls)
-        unwrapper.drain(plain)
+        val frames = ArrayList<PbProtocol.Frame>()
+        val mode: TransportMode
+        val crcFailsBefore: Int
+        val crcFailsAfter: Int
+        val lastCrcFailCmd: Int
+        rxStateMutex.withLock {
+            mode = activeTransportMode
+            unwrapper.feed(bytes, 0, bytes.size, plain, ctrls)
+            unwrapper.drain(plain)
+            crcFailsBefore = parser.crcFailCount
+            for (chunk in plain) {
+                parser.feed(chunk, 0, chunk.size, frames)
+            }
+            crcFailsAfter = parser.crcFailCount
+            lastCrcFailCmd = parser.lastCrcFailCmd
+        }
         for (ctrl in ctrls) {
             listener.onLog("RX 控制帧 · 类型 0x${ctrl.type.toHex2()} · ${ctrl.payload.size}B: ${ctrl.hex()}")
+            if (mode == TransportMode.KTKUPT && ctrl.type == PbProtocol.KTKUPT_CMD_INIT) {
+                val initWaiter = pendingMutex.withLock {
+                    val waiter = pendingKtkUptInit
+                    pendingKtkUptInit = null
+                    waiter
+                }
+                initWaiter?.complete(true)
+            }
         }
-
-        val frames = ArrayList<PbProtocol.Frame>()
-        val crcFailsBefore = parser.crcFailCount
-        for (chunk in plain) {
-            parser.feed(chunk, 0, chunk.size, frames)
-        }
-        if (parser.crcFailCount > crcFailsBefore) {
+        if (crcFailsAfter > crcFailsBefore) {
             listener.onLog(
-                "警告 · CRC 校验失败累计 ${parser.crcFailCount} 次" +
-                    "（本次 +${parser.crcFailCount - crcFailsBefore}，最后命令 0x${parser.lastCrcFailCmd.toHex2()}）",
+                "警告 · CRC 校验失败累计 $crcFailsAfter 次" +
+                    "（本次 +${crcFailsAfter - crcFailsBefore}，最后命令 0x${lastCrcFailCmd.toHex2()}）",
             )
         }
         if (plain.isNotEmpty()) {
