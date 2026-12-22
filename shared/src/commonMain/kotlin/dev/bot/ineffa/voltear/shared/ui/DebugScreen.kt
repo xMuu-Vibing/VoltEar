@@ -14,10 +14,6 @@ fun DebugScreen(state: SharedUiState) {
             SettingsRow("查看日志", "共 ${state.logs.size} 行") { state.detailPage = DetailPage.LOGS }
             SettingsRow("清空日志", "当前 ${state.logs.size} 行") { state.logs.clear() }
         }
-        SectionTitle("开源许可")
-        SettingsCard {
-            SettingsRow("第三方许可", "查看依赖许可") { state.detailPage = DetailPage.LICENSES }
-        }
         Spacer(Modifier.height(120.dp))
     }
 }
