@@ -41,8 +41,7 @@ fun DeviceScreen(
         state.faultRecords.isNotEmpty()
 
     AppPage(
-        title = "设备",
-        subtitle = state.status,
+        title = "VoltEar",
         bottomPadding = if (hasBottomBar) 104.dp else 32.dp,
         isRefreshing = state.isRefreshing,
         onRefresh = { state.refresh() },
@@ -102,8 +101,16 @@ private fun IdleHeroCard(
         ProtocolSession.State.AUTHED -> "正在读取数据…"
         ProtocolSession.State.IDLE -> "未连接移动电源"
     }
+    val statusNotice = state.status.takeIf {
+        state.connectionState == ProtocolSession.State.IDLE &&
+            !state.isRefreshing &&
+            it.isNotEmpty() &&
+            it != "未连接" &&
+            it != "未发现设备"
+    }
     val subtitle = when {
         state.isRefreshing -> "正在扫描并连接设备…"
+        statusNotice != null -> "$statusNotice · 点击此处或下拉重试"
         state.devices.isNotEmpty() -> "已发现 ${state.devices.size} 个 USB-MIDI 设备，点击下方列表或此处刷新连接"
         else -> "点击此处或下拉重新扫描 USB-MIDI 设备"
     }
