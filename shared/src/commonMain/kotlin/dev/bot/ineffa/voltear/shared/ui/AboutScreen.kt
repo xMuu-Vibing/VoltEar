@@ -11,7 +11,7 @@ import top.yukonga.miuix.kmp.basic.Text
 fun AboutScreen(state: SharedUiState) {
     AppPage("关于") {
         Text("VoltEar")
-        Text("App 版本信息")
+        Text("App 版本：${state.appVersion}")
 
         SectionTitle("开源许可")
         SettingsCard {

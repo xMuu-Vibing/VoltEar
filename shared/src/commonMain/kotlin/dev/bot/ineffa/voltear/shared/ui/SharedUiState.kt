@@ -28,7 +28,10 @@ data class SnapshotSummary(
     val soc: Int,
 )
 
-class SharedUiState(private val transport: MidiTransport) {
+class SharedUiState(
+    private val transport: MidiTransport,
+    val appVersion: String = "未知",
+) {
     var rootPage by mutableStateOf(RootPage.DEVICE)
     var detailPage by mutableStateOf<DetailPage?>(null)
     var status by mutableStateOf("未连接")
