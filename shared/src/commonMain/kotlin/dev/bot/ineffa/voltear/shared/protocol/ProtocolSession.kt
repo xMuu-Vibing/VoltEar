@@ -50,6 +50,8 @@ class ProtocolSession(
     private var pendingResponse: CompletableDeferred<PbProtocol.Frame?>? = null
     private var receiveJob: Job? = null
     private var currentState = State.IDLE
+    private var lastFaultCount = -1
+    private var lastFaultQueryAt = 0L
 
     suspend fun connect(device: MidiDeviceDescriptor): Boolean {
         close()
@@ -100,21 +102,41 @@ class ProtocolSession(
     suspend fun queryBasic() {
         listener.onQueryStarted()
         val fixed = request(PbProtocol.CMD_FIXED_INFO, null)
-        request(PbProtocol.CMD_DYNAMIC_INFO, null)
+        val dynamic = request(PbProtocol.CMD_DYNAMIC_INFO, null)
         request(PbProtocol.CMD_CELL_VOLTAGES, null)
         request(PbProtocol.CMD_PRODUCTION_CODE, null)
+        val series = fixed?.let { PbProtocol.FixedInfo.parse(it.data).cellSeries } ?: 0
+        queryBatteryCodes(series)
         writeDeviceTimestamp()
         request(PbProtocol.CMD_DEVICE_TIMESTAMP, null)
         request(PbProtocol.CMD_PRODUCTION_TIME, null)
-        queryFaultRecords()
-        val series = fixed?.let { PbProtocol.FixedInfo.parse(it.data).cellSeries } ?: 0
-        queryBatteryCodes(series)
+        val dynamicInfo = dynamic?.let { PbProtocol.DynamicInfo.parse(it.data) }
+        if (dynamicInfo != null && dynamicInfo.faultCount == 0) {
+            lastFaultCount = 0
+            lastFaultQueryAt = Clock.System.now().toEpochMilliseconds()
+            listener.onFaultRecords(emptyList())
+        } else {
+            queryFaultRecords(dynamicInfo?.faultCount)
+        }
     }
 
     /** 设备支持页每秒刷新的实时部分。静态编码和故障记录只在全量查询时读取。 */
     suspend fun queryLive() {
-        request(PbProtocol.CMD_DYNAMIC_INFO, null)
+        val dynamic = request(PbProtocol.CMD_DYNAMIC_INFO, null)
         request(PbProtocol.CMD_CELL_VOLTAGES, null)
+        val dynamicInfo = dynamic?.let { PbProtocol.DynamicInfo.parse(it.data) }
+        if (dynamicInfo != null &&
+            (dynamicInfo.faultCount != lastFaultCount ||
+                Clock.System.now().toEpochMilliseconds() - lastFaultQueryAt >= 10_000L)
+        ) {
+            if (dynamicInfo.faultCount == 0) {
+                lastFaultCount = 0
+                lastFaultQueryAt = Clock.System.now().toEpochMilliseconds()
+                listener.onFaultRecords(emptyList())
+            } else {
+                queryFaultRecords(dynamicInfo.faultCount)
+            }
+        }
     }
 
     fun state(): State = currentState
@@ -136,14 +158,18 @@ class ProtocolSession(
         scope.cancel()
     }
 
-    private suspend fun request(command: Int, data: ByteArray?): PbProtocol.Frame? =
+    private suspend fun request(
+        command: Int,
+        data: ByteArray?,
+        timeoutMs: Long = 1200L,
+    ): PbProtocol.Frame? =
         requestMutex.withLock {
             val response = CompletableDeferred<PbProtocol.Frame?>()
             pendingCommand = command
             pendingResponse = response
             try {
                 transport.send(PbProtocol.wrapVendorSysex(PbProtocol.buildFrame(command, data)))
-                withTimeoutOrNull(1200) { response.await() }
+                withTimeoutOrNull(timeoutMs) { response.await() }
             } finally {
                 pendingCommand = -1
                 pendingResponse = null
@@ -166,26 +192,35 @@ class ProtocolSession(
     private suspend fun queryBatteryCodes(series: Int) {
         val count = if (series > 0) series else 4
         for (index in 0 until count) {
-            val frame = request(PbProtocol.CMD_BATTERY_CODE, byteArrayOf(index.toByte())) ?: break
-            if (frame.dataLen() == 0) break
+            request(PbProtocol.CMD_BATTERY_CODE, byteArrayOf(index.toByte()))
         }
     }
 
-    private suspend fun queryFaultRecords() {
-        val reset = request(PbProtocol.CMD_FAULT_RESET, null)
+    private suspend fun queryFaultRecords(deviceFaultCount: Int?) {
+        val reset = request(PbProtocol.CMD_FAULT_RESET, null, timeoutMs = 2000L)
         if (reset != null && reset.dataLen() >= 1 && (reset.data[0].toInt() and 0xFF) == 1) {
+            lastFaultCount = deviceFaultCount ?: 0
+            lastFaultQueryAt = Clock.System.now().toEpochMilliseconds()
             listener.onFaultRecords(emptyList())
             return
         }
 
         val records = ArrayList<PbProtocol.FaultRecord>()
-        while (records.size < 50) {
-            val frame = request(PbProtocol.CMD_FAULT_RECORD, null) ?: break
+        var consecutiveFailures = 0
+        while (records.size < 400 && consecutiveFailures < if (records.isEmpty()) 3 else 5) {
+            val frame = request(PbProtocol.CMD_FAULT_RECORD, null, timeoutMs = 2000L)
+            if (frame == null) {
+                consecutiveFailures++
+                continue
+            }
+            consecutiveFailures = 0
             if (frame.dataLen() == 0) break
             val record = PbProtocol.FaultRecord.tryParse(frame.data) ?: break
             records.add(record)
         }
-        listener.onFaultRecords(records)
+        lastFaultCount = deviceFaultCount ?: records.size
+        lastFaultQueryAt = Clock.System.now().toEpochMilliseconds()
+        listener.onFaultRecords(records.sortedByDescending { it.timeSec })
     }
 
     private suspend fun receive(bytes: ByteArray) {
@@ -212,12 +247,20 @@ class ProtocolSession(
                 listener.onCells(values)
             }
             PbProtocol.CMD_BATTERY_CODE -> {
-                val value = PbProtocol.decodeCodeText(frame.data, skipSeq = true)
-                if (value.isNotEmpty()) listener.onCode(frame.cmd, value)
+                if (frame.dataLen() >= 29) {
+                    val value = PbProtocol.decodeCodeText(frame.data, skipSeq = true)
+                    if (value.isNotEmpty()) listener.onCode(frame.cmd, value)
+                } else {
+                    listener.onRawFrame(frame)
+                }
             }
             PbProtocol.CMD_PRODUCTION_CODE -> {
-                val value = PbProtocol.decodeCodeText(frame.data, skipSeq = false)
-                if (value.isNotEmpty()) listener.onCode(frame.cmd, value)
+                if (frame.dataLen() >= 26) {
+                    val value = PbProtocol.decodeCodeText(frame.data, skipSeq = false)
+                    if (value.isNotEmpty()) listener.onCode(frame.cmd, value)
+                } else {
+                    listener.onRawFrame(frame)
+                }
             }
             PbProtocol.CMD_DEVICE_TIMESTAMP,
             PbProtocol.CMD_PRODUCTION_TIME -> {

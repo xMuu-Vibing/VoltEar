@@ -62,7 +62,11 @@ private fun StatusDashboard(state: SharedUiState, height: androidx.compose.ui.un
             Modifier.weight(1f).fillMaxHeight(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            ValueCard("电量", state.dynamic?.let { "${it.remainingCapacity} mAh" } ?: "--", Modifier.weight(1f))
+            ValueCard(
+                "电量",
+                state.dynamic?.let { "${it.soc}% · ${it.remainingCapacity} mAh" } ?: "--",
+                Modifier.weight(1f),
+            )
             ValueCard("健康度", state.dynamic?.let { "${it.soh}%" } ?: "--", Modifier.weight(1f))
         }
     }
@@ -152,15 +156,19 @@ private fun FirmwareSection(state: SharedUiState) {
 private fun BatterySpecSection(state: SharedUiState) {
     val fixed = state.fixed
     val battery = state.batteryCodes.firstOrNull()
+    val dynamic = state.dynamic
     SectionTitle("电池规格")
     SettingsCard {
-        SettingsRow("电芯", fixed?.let { "${it.cellSeries} 串 ${it.cellParallel} 并" } ?: "--")
+        SettingsRow("串联数量", fixed?.cellSeries?.takeIf { it > 0 }?.toString() ?: "--")
+        SettingsRow("并联数量", fixed?.cellParallel?.takeIf { it > 0 }?.toString() ?: "--")
         SettingsRow("单芯容量", fixed?.let { "${it.singleCellCapacity} mAh" } ?: "--")
+        SettingsRow("总电压", dynamic?.voltageText() ?: "--")
+        SettingsRow("循环次数", dynamic?.cycleCount?.toString() ?: "--")
         if (battery != null) {
             val info = PbProtocol.parseBatteryCode(battery)
-            SettingsRow("电芯厂商", info.manufacturer)
-            SettingsRow("电芯型号", info.model)
-            SettingsRow("生产日期", info.productionDate)
+            SettingsRow("电池型号", info.model)
+            SettingsRow("电池厂商", info.manufacturer)
+            SettingsRow("电池生产日期", info.productionDate)
         }
     }
 }
@@ -171,7 +179,16 @@ private fun CellVoltageSection(state: SharedUiState) {
     SettingsCard {
         val values = state.cells
         if (values == null) SettingsRow("状态", "尚未读取")
-        else values.forEachIndexed { index, value -> SettingsRow("电芯 ${index + 1}", "$value mV") }
+        else values.forEachIndexed { index, value ->
+            val code = state.batteryCodes.getOrNull(index)
+            val codeSummary = if (code == null) {
+                "$value mV"
+            } else {
+                val info = PbProtocol.parseBatteryCode(code)
+                "$value mV · $code · ${info.productionDate}"
+            }
+            SettingsRow("电芯 ${index + 1}", codeSummary)
+        }
     }
 }
 
@@ -186,7 +203,7 @@ private fun RecordsSection(state: SharedUiState) {
                 SettingsRow("电池编码 ${index + 1}", code)
             }
         }
-        SettingsRow("生产编码", state.productionCode.ifEmpty { "未查询" })
+        SettingsRow("设备编码", state.productionCode.ifEmpty { "未查询" })
         SettingsRow("设备时间", state.deviceTime.ifEmpty { "未查询" })
         SettingsRow("生产时间", state.productionTime.ifEmpty { "未查询" })
     }
