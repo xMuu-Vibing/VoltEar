@@ -93,4 +93,4 @@ Pull Request 与推送 `main` 的 CI 工作流使用 `./gradlew` 执行 `:shared
 
 ## 许可
 
-第三方许可证文本位于 `app/src/main/assets/licenses/`。项目当前没有在仓库根目录声明统一的开源许可证。
+本项目基于 [Apache License 2.0](LICENSE) 开源。第三方依赖许可证文本位于 `app/src/main/assets/licenses/`，并在应用内「关于 → 第三方许可」页面提供完整正文查看。
