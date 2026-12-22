@@ -1,9 +1,9 @@
 package dev.bot.ineffa.voltear.shared.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import dev.bot.ineffa.voltear.shared.ConnectionSnapshot
 import dev.bot.ineffa.voltear.shared.SnapshotCodec
 import dev.bot.ineffa.voltear.shared.protocol.PbProtocol
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.FloatingToolbar
@@ -173,6 +174,15 @@ fun HistoryScreen(
                         selected = if (isSelected) selected - snapshot.connectionId
                         else selected + snapshot.connectionId
                     },
+                    onLongPress = {
+                        if (!selecting) {
+                            state.historySelecting = true
+                            selected = setOf(snapshot.connectionId)
+                        } else {
+                            selected = if (isSelected) selected - snapshot.connectionId
+                            else selected + snapshot.connectionId
+                        }
+                    },
                     onExpand = { state.openSnapshotDetail(snapshot.connectionId) },
                 )
             }
@@ -228,6 +238,10 @@ private fun BatchActions(
             TextButton(
                 text = "删除",
                 enabled = selected.isNotEmpty(),
+                colors = ButtonDefaults.textButtonColors(
+                    color = colors.error,
+                    textColor = colors.onError,
+                ),
                 onClick = {
                     if (selected.isNotEmpty()) askDelete = true
                 },
@@ -258,7 +272,7 @@ private fun StorageErrorBanner(
     val ts = MiuixTheme.textStyles
     Card(
         modifier = Modifier.fillMaxWidth(),
-        cornerRadius = 14.dp,
+        cornerRadius = 16.dp,
         insideMargin = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
     ) {
         Row(
@@ -320,6 +334,7 @@ private fun SnapshotRowCard(
     selecting: Boolean,
     isSelected: Boolean,
     onToggle: () -> Unit,
+    onLongPress: () -> Unit,
     onExpand: () -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
@@ -332,6 +347,7 @@ private fun SnapshotRowCard(
         insideMargin = PaddingValues(14.dp),
         showIndication = true,
         onClick = { if (selecting) onToggle() else onExpand() },
+        onLongPress = onLongPress,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -450,7 +466,7 @@ fun SnapshotDetailScreen(
             if (exportFeedback.isNotEmpty()) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = 14.dp,
+                    cornerRadius = 16.dp,
                     insideMargin = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                 ) {
                     Text(
@@ -519,17 +535,24 @@ private fun SnapshotDetailContent(snapshot: ConnectionSnapshot) {
     val colors = MiuixTheme.colorScheme
     val ts = MiuixTheme.textStyles
     val hasDynamic = snapshot.voltageMv > 0
+    val faultHeader = if (snapshot.faultLines.isNotEmpty()) {
+        "异常记录 · 共 ${snapshot.faultLines.size} 条"
+    } else {
+        "异常记录"
+    }
 
-    SnapCard("状态") {
-        SnapKV("电量 SOC", if (hasDynamic) "${snapshot.soc}%" else "未读取")
-        SnapKV("健康度 SOH", if (hasDynamic) "${snapshot.soh}%" else "未读取")
-        SnapKV(
-            "电量",
+    GroupTitle("状态")
+    Spacer(Modifier.height(8.dp))
+    SettingsCard {
+        ValueLine("电量 SOC", if (hasDynamic) "${snapshot.soc}%" else "未读取")
+        ValueLine("健康度 SOH", if (hasDynamic) "${snapshot.soh}%" else "未读取")
+        ValueLine(
+            "容量",
             if (snapshot.fullChargeCapacity > 0) "${snapshot.remainingCapacity} / ${snapshot.fullChargeCapacity} mAh"
             else "未读取",
         )
-        SnapKV("电压", if (hasDynamic) formatVoltageMv(snapshot.voltageMv) else "未读取")
-        SnapKV(
+        ValueLine("电压", if (hasDynamic) formatVoltageMv(snapshot.voltageMv) else "未读取")
+        ValueLine(
             "电流",
             if (hasDynamic) {
                 val stateLabel = when {
@@ -542,11 +565,11 @@ private fun SnapshotDetailContent(snapshot: ConnectionSnapshot) {
                 "未读取"
             },
         )
-    }
-
-    Spacer(Modifier.height(10.dp))
-    SnapCard("温度与循环") {
-        SnapKV(
+        ValueLine(
+            "当时功率",
+            if (hasDynamic) formatPowerW(snapshot.voltageMv, snapshot.currentMa) else "未读取",
+        )
+        ValueLine(
             "电芯温度",
             if (hasDynamic) {
                 if (snapshot.cellMinTemp == snapshot.cellMaxTemp) "${snapshot.cellMaxTemp} ℃"
@@ -555,10 +578,10 @@ private fun SnapshotDetailContent(snapshot: ConnectionSnapshot) {
                 "未读取"
             },
         )
-        SnapKV("MOS 温度", if (hasDynamic) "${snapshot.mosMaxTemp} ℃" else "未读取")
-        SnapKV("循环次数", if (hasDynamic) "${snapshot.cycleCount} 次" else "未读取")
-        SnapKV("故障次数", if (hasDynamic) "${snapshot.faultCount} 次" else "未读取")
-        SnapKV(
+        ValueLine("MOS 温度", if (hasDynamic) "${snapshot.mosMaxTemp} ℃" else "未读取")
+        ValueLine("循环次数", if (hasDynamic) "${snapshot.cycleCount} 次" else "未读取")
+        ValueLine("故障次数", if (hasDynamic) "${snapshot.faultCount} 次" else "未读取")
+        ValueLine(
             "最后故障码",
             when {
                 !hasDynamic -> "未读取"
@@ -568,133 +591,104 @@ private fun SnapshotDetailContent(snapshot: ConnectionSnapshot) {
         )
     }
 
-    Spacer(Modifier.height(10.dp))
-    SnapCard("设备") {
-        if (snapshot.productId == 0) {
-            SnapKV("设备", "未读取")
-        } else {
-            SnapKV("设备", PbProtocol.productName(snapshot.productId))
-            SnapKV("型号", PbProtocol.modelName(snapshot.productId))
-            SnapKV("产品 ID", formatProductIdHex(snapshot.productId))
+    Spacer(Modifier.height(16.dp))
+    GroupTitle(cellVoltageHeader(snapshot.cellsMv))
+    Spacer(Modifier.height(8.dp))
+    CellVoltageCard(cells = snapshot.cellsMv, emptyText = "未读取")
+
+    Spacer(Modifier.height(16.dp))
+    GroupTitle(faultHeader)
+    Spacer(Modifier.height(8.dp))
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        cornerRadius = 16.dp,
+        insideMargin = PaddingValues(14.dp),
+    ) {
+        when {
+            snapshot.faultLines.isNotEmpty() -> {
+                snapshot.faultLines.forEachIndexed { index, line ->
+                    if (index > 0) {
+                        Spacer(Modifier.height(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(0.5.dp)
+                                .background(colors.onSurfaceVariantSummary.copy(alpha = 0.14f)),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    Text(
+                        text = line,
+                        fontSize = ts.body2.fontSize,
+                        color = colors.onSurface,
+                    )
+                }
+            }
+            snapshot.faultCount > 0 -> {
+                Text(
+                    text = "未获取（设备报告 ${snapshot.faultCount} 条，本次未取回明细）",
+                    fontSize = ts.body2.fontSize,
+                    color = colors.onSurfaceVariantSummary,
+                )
+            }
+            hasDynamic -> {
+                Text(
+                    text = "设备无异常记录",
+                    fontSize = ts.body2.fontSize,
+                    color = colors.onSurfaceVariantSummary,
+                )
+            }
+            else -> {
+                Text(
+                    text = "未读取",
+                    fontSize = ts.body2.fontSize,
+                    color = colors.onSurfaceVariantSummary,
+                )
+            }
         }
     }
 
-    Spacer(Modifier.height(10.dp))
-    SnapCard("固件") {
-        SnapKV("硬件", snapshot.hwVersion.ifEmpty { "未读取" })
-        SnapKV("BOOT", snapshot.bootVersion.ifEmpty { "未读取" })
-        SnapKV("APP", snapshot.appVersion.ifEmpty { "未读取" })
-    }
-
-    Spacer(Modifier.height(10.dp))
-    SnapCard("电池规格") {
-        SnapKV(
-            "电芯",
-            if (snapshot.cellSeries > 0 || snapshot.cellParallel > 0) {
-                "${snapshot.cellSeries} 串 ${snapshot.cellParallel} 并"
-            } else {
-                "未读取"
-            },
+    Spacer(Modifier.height(16.dp))
+    GroupTitle("电池与电芯")
+    Spacer(Modifier.height(8.dp))
+    SettingsCard {
+        ValueLine(
+            "电芯结构",
+            formatCellStructure(snapshot.cellSeries, snapshot.cellParallel, emptyText = "未读取"),
         )
-        SnapKV(
+        ValueLine(
             "单芯容量",
             if (snapshot.singleCellCapacity > 0) "${snapshot.singleCellCapacity} mAh" else "未读取",
         )
     }
+    Spacer(Modifier.height(12.dp))
+    BatteryCodesCard(snapshot.batteryCodes)
 
-    if (snapshot.cellsMv.isNotEmpty()) {
-        Spacer(Modifier.height(10.dp))
-        SnapCard("电芯电压") {
-            snapshot.cellsMv.forEachIndexed { index, mv ->
-                SnapKV("电芯 ${index + 1}", "$mv mV")
-            }
-        }
-    }
-
-    Spacer(Modifier.height(10.dp))
-    SnapCard("编码与记录") {
-        if (snapshot.batteryCodes.isEmpty()) {
-            SnapKV("电池编码", "未查询")
+    Spacer(Modifier.height(16.dp))
+    GroupTitle("设备与固件")
+    Spacer(Modifier.height(8.dp))
+    SettingsCard {
+        if (snapshot.productId == 0) {
+            SettingsRow(
+                title = "产品名称",
+                summary = snapshot.modelLabel.ifEmpty { "未读取" },
+            )
         } else {
-            snapshot.batteryCodes.forEachIndexed { index, code ->
-                if (index > 0) Spacer(Modifier.height(8.dp))
-                Text(
-                    text = code,
-                    fontSize = ts.body1.fontSize,
-                    color = colors.onSurface,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-                val info = PbProtocol.parseBatteryCode(code)
-                Spacer(Modifier.height(4.dp))
-                CodeMetaRow("厂商", info.manufacturer)
-                CodeMetaRow("型号", info.model)
-                CodeMetaRow("生产日期", info.productionDate)
-            }
+            SettingsRow(
+                title = "产品名称",
+                summary = PbProtocol.productName(snapshot.productId),
+            )
+            ValueLine("型号", PbProtocol.modelName(snapshot.productId))
+            ValueLine("产品 ID", formatProductIdHex(snapshot.productId))
         }
-        SnapKV("生产编码", snapshot.productionCode.ifEmpty { "未查询" })
-        SnapKV("设备时间", snapshot.deviceTime.ifEmpty { "未查询" })
-        SnapKV("生产时间", snapshot.productionTime.ifEmpty { "未查询" })
-    }
-
-    if (snapshot.faultLines.isNotEmpty()) {
-        Spacer(Modifier.height(10.dp))
-        SnapCard("异常记录") {
-            snapshot.faultLines.forEachIndexed { index, line ->
-                if (index > 0) Spacer(Modifier.height(6.dp))
-                Text(
-                    text = line,
-                    fontSize = ts.body2.fontSize,
-                    color = colors.onSurfaceVariantSummary,
-                    modifier = if (index == 0) Modifier.padding(top = 6.dp) else Modifier,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun SnapCard(
-    title: String,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    val colors = MiuixTheme.colorScheme
-    val ts = MiuixTheme.textStyles
-    Text(
-        text = title,
-        fontSize = ts.footnote1.fontSize,
-        fontWeight = FontWeight.Medium,
-        color = colors.onSurfaceVariantSummary,
-        modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
-    )
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        cornerRadius = 14.dp,
-        insideMargin = PaddingValues(start = 14.dp, top = 6.dp, end = 14.dp, bottom = 12.dp),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth(), content = content)
-    }
-}
-
-@Composable
-private fun SnapKV(label: String, value: String) {
-    val colors = MiuixTheme.colorScheme
-    val ts = MiuixTheme.textStyles
-    Spacer(Modifier.height(6.dp))
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = label,
-            fontSize = ts.body2.fontSize,
-            color = colors.onSurfaceVariantSummary,
-        )
-        Spacer(Modifier.weight(1f))
-        Text(
-            text = value,
-            fontSize = ts.body2.fontSize,
-            fontWeight = FontWeight.Medium,
-            color = colors.onSurface,
+        ValueLine("硬件版本", snapshot.hwVersion.ifEmpty { "未读取" })
+        ValueLine("BOOT 版本", snapshot.bootVersion.ifEmpty { "未读取" })
+        ValueLine("APP 版本", snapshot.appVersion.ifEmpty { "未读取" })
+        ValueLine("生产时间", snapshot.productionTime.ifEmpty { "未查询" })
+        ValueLine("设备时间", snapshot.deviceTime.ifEmpty { "未查询" })
+        SettingsRow(
+            title = "生产编码",
+            summary = snapshot.productionCode.ifEmpty { "未查询" },
         )
     }
 }

@@ -34,6 +34,15 @@ class WebPlatformServices : PlatformServices {
         }
     }
 
+    override fun copyText(label: String, text: String): Result<String> {
+        val error = copyToClipboard(text)
+        return if (error.isEmpty()) {
+            Result.success("已复制到剪贴板")
+        } else {
+            Result.failure(IllegalStateException(error))
+        }
+    }
+
     private companion object {
         const val SNAPSHOT_STORAGE_KEY = "voltear_snapshots"
     }
@@ -72,6 +81,31 @@ private fun triggerDownload(fileName: String, mimeType: String, content: String)
             return '';
         } catch (e) {
             return (e && e.message) ? String(e.message) : '浏览器下载失败';
+        }
+    })()""",
+)
+
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun copyToClipboard(text: String): String = js(
+    """(() => {
+        try {
+            if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                navigator.clipboard.writeText(text).catch(() => {});
+                return '';
+            }
+            const textarea = document.createElement('textarea');
+            textarea.value = text;
+            textarea.setAttribute('readonly', '');
+            textarea.style.position = 'fixed';
+            textarea.style.opacity = '0';
+            textarea.style.left = '-9999px';
+            document.body.appendChild(textarea);
+            textarea.select();
+            const ok = document.execCommand('copy');
+            document.body.removeChild(textarea);
+            return ok ? '' : '浏览器拒绝访问剪贴板';
+        } catch (e) {
+            return (e && e.message) ? String(e.message) : '浏览器复制失败';
         }
     })()""",
 )

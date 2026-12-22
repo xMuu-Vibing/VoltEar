@@ -397,6 +397,12 @@ class PbProtocol private constructor() {
             "WPB050S" to "酷态科 5 号磁吸电能卡 Air"
         )
 
+        fun isKnownModel(productId: Int): Boolean =
+            MODEL.containsKey(productId)
+
+        fun knownProductName(productId: Int): String? =
+            MODEL[productId]?.let { PRODUCT_NAME[it] }
+
         fun modelName(productId: Int): String =
             MODEL[productId] ?: hex4(productId)
 

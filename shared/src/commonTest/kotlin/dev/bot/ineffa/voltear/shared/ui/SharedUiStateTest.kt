@@ -59,6 +59,8 @@ class SharedUiStateTest {
     private class FakePlatform(initialJson: String? = null) : PlatformServices {
         var json: String? = initialJson
         var saveFailure: Throwable? = null
+        var copyFailure: Throwable? = null
+        val copiedEntries = mutableListOf<Pair<String, String>>()
 
         override suspend fun loadSnapshotsJson(): String? = json
 
@@ -66,6 +68,12 @@ class SharedUiStateTest {
             saveFailure?.let { return Result.failure(it) }
             this.json = json
             return Result.success(Unit)
+        }
+
+        override fun copyText(label: String, text: String): Result<String> {
+            copyFailure?.let { return Result.failure(it) }
+            copiedEntries.add(label to text)
+            return Result.success("已复制到剪贴板")
         }
     }
 
@@ -195,6 +203,52 @@ class SharedUiStateTest {
             assertEquals(listOf("ATLD999"), saved.batteryCodes)
             assertEquals(PbProtocol.formatTime(10L), saved.deviceTime)
             assertEquals(PbProtocol.formatTime(20L), saved.productionTime)
+        } finally {
+            state.dispose()
+        }
+    }
+
+    @Test
+    fun logFilteringAndErrorClassificationMatchExpectedRules() {
+        assertTrue(isErrorLogMessage("连接失败: CH9347"))
+        assertTrue(isErrorLogMessage("握手无响应"))
+        assertTrue(isErrorLogMessage("初始化探针 · KTKUPT 300ms 内无应答，回退尝试 CH9347 模式"))
+        assertTrue(isErrorLogMessage("CRC 校验失败，已丢弃命令 0x60 帧"))
+        assertTrue(isErrorLogMessage("实时轮询异常: timeout"))
+        assertTrue(isErrorLogMessage("异常记录 · 状态不明：0x57 无响应，0x58 也未返回数据"))
+        assertTrue(isErrorLogMessage("异常记录 · 读取失败：0x57 说有记录，0x58 却一条没取回"))
+        assertTrue(isErrorLogMessage("连接异常，已断开"))
+        assertFalse(isErrorLogMessage("异常记录 · 0x57 返回「无记录」，设备侧没有存过异常"))
+        assertFalse(isErrorLogMessage("异常记录 · 读取结束，共 0 条"))
+        assertFalse(isErrorLogMessage("动态信息已更新"))
+
+        val logs = listOf(
+            LogEntry(id = 1L, time = "10:00:01", message = "MIDI 通道已建立"),
+            LogEntry(id = 2L, time = "10:00:02", message = "握手无响应"),
+            LogEntry(id = 3L, time = "10:00:03", message = "异常记录 · 读取结束，共 0 条"),
+            LogEntry(id = 4L, time = "10:01:05", message = "CRC 校验失败，已丢弃命令 0x60 帧"),
+        )
+        assertEquals(listOf(1L, 2L, 3L, 4L), filterLogs(logs, "", errorsOnly = false).map { it.id })
+        assertEquals(listOf(2L, 4L), filterLogs(logs, "", errorsOnly = true).map { it.id })
+        assertEquals(listOf(4L), filterLogs(logs, "10:01 crc", errorsOnly = true).map { it.id })
+        assertEquals(listOf(1L), filterLogs(logs, "midi", errorsOnly = false).map { it.id })
+        assertTrue(filterLogs(logs, "无记录", errorsOnly = true).isEmpty())
+    }
+
+    @Test
+    fun copyLogEntryDelegatesToPlatformAndFormatsFeedback() {
+        val dispatcher = StandardTestDispatcher()
+        val platform = FakePlatform()
+        val state = SharedUiState(FakeTransport(), platform, mainDispatcher = dispatcher)
+        try {
+            val entry = LogEntry(id = 7L, time = "12:34:56", message = "握手无响应")
+            val okMessage = state.copyLogEntry(entry)
+            assertEquals("已复制 12:34:56 日志", okMessage)
+            assertEquals(listOf("VoltEar 日志" to "12:34:56  握手无响应"), platform.copiedEntries)
+
+            platform.copyFailure = IllegalStateException("clipboard blocked")
+            val failMessage = state.copyLogEntry(entry)
+            assertEquals("复制失败：clipboard blocked", failMessage)
         } finally {
             state.dispose()
         }

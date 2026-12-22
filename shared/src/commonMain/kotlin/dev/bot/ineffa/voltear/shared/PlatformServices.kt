@@ -12,6 +12,10 @@ interface PlatformServices {
         subject: String,
         content: String,
     ): Result<String> = Result.failure(UnsupportedOperationException("当前平台暂不支持导出"))
+    fun copyText(
+        label: String,
+        text: String,
+    ): Result<String> = Result.failure(UnsupportedOperationException("当前平台暂不支持复制"))
 }
 
 object NoOpPlatformServices : PlatformServices

@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -33,6 +35,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.bot.ineffa.voltear.shared.protocol.PbProtocol
 import kotlin.math.abs
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -171,6 +174,8 @@ fun AppLazyPage(
     subtitle: String = "",
     actions: (@Composable RowScope.() -> Unit)? = null,
     bottomPadding: Dp = 32.dp,
+    listState: LazyListState = rememberLazyListState(),
+    headerContent: (@Composable ColumnScope.() -> Unit)? = null,
     overlayContent: @Composable BoxScope.() -> Unit = {},
     content: LazyListScope.() -> Unit,
 ) {
@@ -196,20 +201,40 @@ fun AppLazyPage(
                 .weight(1f),
         ) {
             val horizontalPadding = if (maxWidth >= 720.dp) 24.dp else 12.dp
-            Box(modifier = Modifier.fillMaxSize()) {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .nestedScroll(scrollBehavior.nestedScrollConnection),
-                    contentPadding = PaddingValues(
-                        start = horizontalPadding,
-                        end = horizontalPadding,
-                        top = 12.dp,
-                        bottom = bottomPadding + navBottom,
-                    ),
-                    content = content,
-                )
-                overlayContent()
+            val listBox: @Composable (Modifier) -> Unit = { boxModifier ->
+                Box(modifier = boxModifier) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .nestedScroll(scrollBehavior.nestedScrollConnection),
+                        contentPadding = PaddingValues(
+                            start = horizontalPadding,
+                            end = horizontalPadding,
+                            top = 12.dp,
+                            bottom = bottomPadding + navBottom,
+                        ),
+                        content = content,
+                    )
+                    overlayContent()
+                }
+            }
+            if (headerContent != null) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = horizontalPadding, end = horizontalPadding, top = 8.dp),
+                        content = headerContent,
+                    )
+                    listBox(
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                    )
+                }
+            } else {
+                listBox(Modifier.fillMaxSize())
             }
         }
     }
@@ -565,6 +590,141 @@ fun CodeMetaRow(
             color = colors.onSurface,
         )
     }
+}
+
+@Composable
+fun CellVoltageCard(
+    cells: List<Int>,
+    emptyText: String = "尚未读取",
+) {
+    val colors = MiuixTheme.colorScheme
+    val ts = MiuixTheme.textStyles
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        cornerRadius = 16.dp,
+        insideMargin = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+        if (cells.isEmpty()) {
+            Text(
+                text = emptyText,
+                fontSize = ts.body2.fontSize,
+                color = colors.onSurfaceVariantSummary,
+            )
+        } else {
+            cells.forEachIndexed { index, mv ->
+                val ratio = ((mv - 2500f) / 1700f).coerceIn(0f, 1f)
+                val barColor = when {
+                    mv < 3000 -> Color(0xFFE94634)
+                    mv < 3300 -> Color(0xFFFF9F0A)
+                    else -> Color(0xFF34C759)
+                }
+                if (index > 0) Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "电芯${index + 1}",
+                        fontSize = ts.body2.fontSize,
+                        color = colors.onSurfaceVariantSummary,
+                        modifier = Modifier.width(52.dp),
+                    )
+                    ProgressBar(
+                        progress = ratio,
+                        tint = barColor,
+                        track = colors.secondaryContainer,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = formatVoltageMv(mv),
+                        fontSize = ts.body2.fontSize,
+                        color = colors.onSurface,
+                        modifier = Modifier.padding(start = 12.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun BatteryCodesCard(codes: List<String>) {
+    val colors = MiuixTheme.colorScheme
+    val ts = MiuixTheme.textStyles
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        cornerRadius = 16.dp,
+        insideMargin = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "电芯编码",
+                    fontSize = ts.footnote2.fontSize,
+                    color = colors.onSurfaceVariantSummary,
+                )
+                if (codes.isNotEmpty()) {
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        text = "共 ${codes.size} 条",
+                        fontSize = ts.footnote2.fontSize,
+                        color = colors.onSurfaceVariantSummary,
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            if (codes.isEmpty()) {
+                Text(
+                    text = "未查询",
+                    fontSize = ts.body1.fontSize,
+                    color = colors.onSurfaceVariantSummary,
+                )
+            } else {
+                codes.forEachIndexed { index, code ->
+                    if (index > 0) {
+                        Spacer(Modifier.height(12.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(0.5.dp)
+                                .background(colors.onSurfaceVariantSummary.copy(alpha = 0.14f)),
+                        )
+                        Spacer(Modifier.height(12.dp))
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Chip("电芯 ${index + 1}")
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = code,
+                            fontSize = ts.body2.fontSize,
+                            color = colors.onSurface,
+                        )
+                    }
+                    val info = PbProtocol.parseBatteryCode(code)
+                    Spacer(Modifier.height(6.dp))
+                    CodeMetaRow("厂商", info.manufacturer)
+                    CodeMetaRow("型号", info.model)
+                    CodeMetaRow("生产日期", info.productionDate)
+                }
+            }
+        }
+    }
+}
+
+internal fun cellVoltageHeader(cells: List<Int>): String = when {
+    cells.size >= 2 -> "电芯电压 · ${cells.size} 节 · 压差 ${cells.max() - cells.min()} mV"
+    cells.size == 1 -> "电芯电压 · 1 节"
+    else -> "电芯电压"
+}
+
+internal fun formatCellStructure(series: Int, parallel: Int, emptyText: String = "--"): String = when {
+    series > 0 && parallel > 0 -> "$series 串 $parallel 并"
+    series > 0 -> "$series 串"
+    parallel > 0 -> "$parallel 并"
+    else -> emptyText
 }
 
 internal fun formatVoltageMv(mv: Int): String {

@@ -1,8 +1,6 @@
 package dev.bot.ineffa.voltear.shared.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
@@ -57,6 +55,9 @@ fun DeviceScreen(
             Spacer(Modifier.height(16.dp))
             ConnectionGuideSection(state)
         } else {
+            DeviceIdentityCard(state)
+
+            Spacer(Modifier.height(12.dp))
             StatusDashboard(state = state, onRefresh = { state.refresh() })
 
             if (state.connectionState != ProtocolSession.State.AUTHED && state.devices.isNotEmpty()) {
@@ -233,11 +234,64 @@ private fun ConnectionGuideSection(state: SharedUiState) {
 }
 
 @Composable
+private fun DeviceIdentityCard(state: SharedUiState) {
+    val fixed = state.fixed
+    val colors = MiuixTheme.colorScheme
+    val ts = MiuixTheme.textStyles
+    val knownName = fixed?.let { PbProtocol.knownProductName(it.productId) }
+    val headline = when {
+        fixed == null -> "已连接设备"
+        knownName != null -> knownName
+        PbProtocol.isKnownModel(fixed.productId) -> PbProtocol.modelName(fixed.productId)
+        else -> "未知型号"
+    }
+    val metaLine = when {
+        fixed == null -> if (state.connectionState == ProtocolSession.State.AUTHED) {
+            "正在读取产品信息…"
+        } else {
+            "未读取产品信息"
+        }
+        knownName != null -> "型号 ${PbProtocol.modelName(fixed.productId)} · ${formatProductIdHex(fixed.productId)}"
+        else -> "${PbProtocol.productName(fixed.productId)} · ${formatProductIdHex(fixed.productId)}"
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        cornerRadius = 18.dp,
+        insideMargin = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = headline,
+                    fontSize = ts.title4.fontSize,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.onSurface,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = metaLine,
+                    fontSize = ts.footnote1.fontSize,
+                    color = colors.onSurfaceVariantSummary,
+                )
+            }
+            val mode = state.transportMode
+            if (mode != null) {
+                Spacer(Modifier.width(10.dp))
+                Chip(mode.label)
+            }
+        }
+    }
+}
+
+@Composable
 private fun StatusDashboard(
     state: SharedUiState,
     onRefresh: () -> Unit,
 ) {
-    val fixed = state.fixed
     val dynamic = state.dynamic
     val authed = state.connectionState == ProtocolSession.State.AUTHED
     val colors = MiuixTheme.colorScheme
@@ -281,12 +335,6 @@ private fun StatusDashboard(
                         Chip(chargeLabel)
                     }
                 }
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = fixed?.let { PbProtocol.modelLabel(it.productId) } ?: "已连接设备",
-                    fontSize = ts.footnote2.fontSize,
-                    color = colors.onSurfaceVariantSummary,
-                )
                 Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(
@@ -428,63 +476,9 @@ private fun LiveStatusSection(state: SharedUiState) {
 
 @Composable
 private fun CellVoltageSection(state: SharedUiState) {
-    val colors = MiuixTheme.colorScheme
-    val ts = MiuixTheme.textStyles
-    val cells = state.cells
-    val header = when {
-        cells.size >= 2 -> "电芯电压 · ${cells.size} 节 · 压差 ${cells.max() - cells.min()} mV"
-        cells.size == 1 -> "电芯电压 · 1 节"
-        else -> "电芯电压"
-    }
-
-    GroupTitle(header)
+    GroupTitle(cellVoltageHeader(state.cells))
     Spacer(Modifier.height(8.dp))
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        cornerRadius = 16.dp,
-        insideMargin = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-    ) {
-        if (cells.isEmpty()) {
-            Text(
-                text = "尚未读取",
-                fontSize = ts.body2.fontSize,
-                color = colors.onSurfaceVariantSummary,
-            )
-        } else {
-            cells.forEachIndexed { index, mv ->
-                val ratio = ((mv - 2500f) / 1700f).coerceIn(0f, 1f)
-                val barColor = when {
-                    mv < 3000 -> Color(0xFFE94634)
-                    mv < 3300 -> Color(0xFFFF9F0A)
-                    else -> Color(0xFF34C759)
-                }
-                if (index > 0) Spacer(Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "电芯${index + 1}",
-                        fontSize = ts.body2.fontSize,
-                        color = colors.onSurfaceVariantSummary,
-                        modifier = Modifier.width(52.dp),
-                    )
-                    ProgressBar(
-                        progress = ratio,
-                        tint = barColor,
-                        track = colors.secondaryContainer,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = formatVoltageMv(mv),
-                        fontSize = ts.body2.fontSize,
-                        color = colors.onSurface,
-                        modifier = Modifier.padding(start = 12.dp),
-                    )
-                }
-            }
-        }
-    }
+    CellVoltageCard(cells = state.cells, emptyText = "尚未读取")
 }
 
 @Composable
@@ -591,17 +585,12 @@ private fun FaultSection(state: SharedUiState) {
 
 @Composable
 private fun BatteryInfoSection(state: SharedUiState) {
-    val colors = MiuixTheme.colorScheme
-    val ts = MiuixTheme.textStyles
     val fixed = state.fixed
-    val series = fixed?.cellSeries ?: 0
-    val parallel = fixed?.cellParallel ?: 0
-    val structureText = when {
-        series > 0 && parallel > 0 -> "$series 串 $parallel 并"
-        series > 0 -> "$series 串"
-        parallel > 0 -> "$parallel 并"
-        else -> "--"
-    }
+    val structureText = formatCellStructure(
+        series = fixed?.cellSeries ?: 0,
+        parallel = fixed?.cellParallel ?: 0,
+        emptyText = "--",
+    )
 
     GroupTitle("电池与电芯")
     Spacer(Modifier.height(8.dp))
@@ -611,68 +600,7 @@ private fun BatteryInfoSection(state: SharedUiState) {
     }
 
     Spacer(Modifier.height(12.dp))
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        cornerRadius = 16.dp,
-        insideMargin = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-    ) {
-        val codes = state.batteryCodes
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "电芯编码",
-                    fontSize = ts.footnote2.fontSize,
-                    color = colors.onSurfaceVariantSummary,
-                )
-                if (codes.isNotEmpty()) {
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        text = "共 ${codes.size} 条",
-                        fontSize = ts.footnote2.fontSize,
-                        color = colors.onSurfaceVariantSummary,
-                    )
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            if (codes.isEmpty()) {
-                Text(
-                    text = "未查询",
-                    fontSize = ts.body1.fontSize,
-                    color = colors.onSurfaceVariantSummary,
-                )
-            } else {
-                codes.forEachIndexed { index, code ->
-                    if (index > 0) {
-                        Spacer(Modifier.height(12.dp))
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(0.5.dp)
-                                .background(colors.onSurfaceVariantSummary.copy(alpha = 0.14f)),
-                        )
-                        Spacer(Modifier.height(12.dp))
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Chip("电芯 ${index + 1}")
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = code,
-                            fontSize = ts.body2.fontSize,
-                            color = colors.onSurface,
-                        )
-                    }
-                    val info = PbProtocol.parseBatteryCode(code)
-                    Spacer(Modifier.height(6.dp))
-                    CodeMetaRow("厂商", info.manufacturer)
-                    CodeMetaRow("型号", info.model)
-                    CodeMetaRow("生产日期", info.productionDate)
-                }
-            }
-        }
-    }
+    BatteryCodesCard(state.batteryCodes)
 }
 
 @Composable
@@ -687,6 +615,11 @@ private fun DeviceAndFirmwareSection(state: SharedUiState) {
     GroupTitle("设备与固件")
     Spacer(Modifier.height(8.dp))
     SettingsCard {
+        SettingsRow(
+            title = "产品名称",
+            summary = fixed?.let { PbProtocol.productName(it.productId) } ?: "未读取",
+        )
+        ValueLine("型号", fixed?.let { PbProtocol.modelName(it.productId) } ?: "--")
         ValueLine("产品 ID", fixed?.let { formatProductIdHex(it.productId) } ?: "--")
         ValueLine("硬件版本", fixed?.hwText() ?: "--")
         ValueLine("BOOT 版本", fixed?.bootText() ?: "--")

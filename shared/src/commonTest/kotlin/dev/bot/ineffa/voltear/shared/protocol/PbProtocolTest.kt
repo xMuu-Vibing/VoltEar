@@ -420,6 +420,10 @@ class PbProtocolTest {
         assertEquals("LPB260SE", PbProtocol.modelName(0x2170))
         assertEquals("BP01S", PbProtocol.modelName(0x2131))
         assertEquals("LRPB100N", PbProtocol.modelName(0x2171))
+        assertEquals("酷态科 CP25 电能块（自带线）", PbProtocol.knownProductName(0x2121))
+        assertNull(PbProtocol.knownProductName(0x2146))
+        assertTrue(PbProtocol.isKnownModel(0x2146))
+        assertEquals(false, PbProtocol.isKnownModel(0x9999))
     }
 
     @Test

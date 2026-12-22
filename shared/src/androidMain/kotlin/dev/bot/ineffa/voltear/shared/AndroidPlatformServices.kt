@@ -74,6 +74,15 @@ class AndroidPlatformServices(context: Context) : PlatformServices {
         Result.failure(e)
     }
 
+    override fun copyText(label: String, text: String): Result<String> = try {
+        val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+            ?: return Result.failure(IllegalStateException("剪贴板服务不可用"))
+        clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
+        Result.success("已复制到剪贴板")
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
     private fun writeAtomically(json: String): Result<Unit> {
         val parent = snapshotFile.parentFile ?: appContext.filesDir
         if (!parent.exists() && !parent.mkdirs() && !parent.exists()) {
