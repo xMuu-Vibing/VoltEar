@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>VoltEar</title>
+    <style>
+        html, body {
+            width: 100%;
+            height: 100%;
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+            background: #f5f5f7;
+            color: #1d1d1f;
+        }
+        #midi-unsupported {
+            display: none;
+            position: fixed;
+            inset: 0;
+            align-items: center;
+            justify-content: center;
+            padding: 24px;
+            box-sizing: border-box;
+            background: #f5f5f7;
+            z-index: 9999;
+        }
+        #midi-unsupported .card {
+            max-width: 440px;
+            padding: 24px 28px;
+            border-radius: 16px;
+            background: #ffffff;
+            box-shadow: 0 8px 30px rgba(0, 0, 0, 0.08);
+            line-height: 1.6;
+        }
+        #midi-unsupported h1 {
+            margin: 0 0 12px;
+            font-size: 20px;
+        }
+        #midi-unsupported p {
+            margin: 0 0 8px;
+            font-size: 14px;
+            color: #48484a;
+        }
+    </style>
+</head>
+<body>
+    <div id="midi-unsupported" role="alert">
+        <div class="card">
+            <h1>当前浏览器不支持 Web MIDI</h1>
+            <p>VoltEar 网页版需要通过 Web MIDI（含 SysEx 权限）连接酷态科移动电源。</p>
+            <p>请使用桌面版 Chrome 或 Edge 等支持 Web MIDI 的浏览器，并在 HTTPS 或 localhost 环境下打开此页面。</p>
+        </div>
+    </div>
+    <script>
+        if (typeof navigator === 'undefined' || typeof navigator.requestMIDIAccess !== 'function') {
+            var notice = document.getElementById('midi-unsupported');
+            if (notice) notice.style.display = 'flex';
+        }
+    </script>
+    <script src="shared.js"></script>
+</body>
+</html>

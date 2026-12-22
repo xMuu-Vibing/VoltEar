@@ -24,4 +24,6 @@ interface MidiTransport {
     suspend fun send(data: ByteArray)
 
     suspend fun close()
+
+    fun dispose() {}
 }
