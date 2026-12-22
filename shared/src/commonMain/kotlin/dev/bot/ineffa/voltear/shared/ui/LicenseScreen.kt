@@ -5,24 +5,20 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import dev.bot.ineffa.voltear.shared.AppInfo
 import dev.bot.ineffa.voltear.shared.LicenseTexts
 import dev.bot.ineffa.voltear.shared.PlatformBackHandler
 import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.symbol.ChevronForward
-import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private data class LicenseEntry(
@@ -60,66 +56,41 @@ fun LicenseScreen(onBack: () -> Unit) {
     val colors = MiuixTheme.colorScheme
     val ts = MiuixTheme.textStyles
 
-    AppLazyPage(
+    AppPage(
         title = "第三方许可",
         onBack = onBack,
         bottomPadding = 32.dp,
     ) {
-        item(key = "summary") {
-            Text(
-                text = "共 ${coreLicenses.size} 项跨平台核心依赖（版本号与构建配置同步）",
-                fontSize = ts.footnote1.fontSize,
-                color = colors.onSurfaceVariantSummary,
-                modifier = Modifier.padding(start = 2.dp, bottom = 8.dp),
+        GroupTitle("本项目")
+        Spacer(Modifier.height(8.dp))
+        SettingsCard {
+            ValueLine("VoltEar", "Apache-2.0")
+            SettingsRow(
+                title = "Apache License 2.0",
+                summary = "查看完整许可证正文",
+                endActions = { SettingsChevron("查看全文") },
+                onClick = { activeLicense = "Apache-2.0" },
             )
         }
 
-        item(key = "fulltext") {
-            SettingsCard {
-                SettingsRow(
-                    title = "Apache License 2.0",
-                    summary = "查看全文",
-                    endActions = {
-                        Icon(
-                            imageVector = MiuixIcons.Symbol.ChevronForward.toImageVector(),
-                            contentDescription = "查看全文",
-                            modifier = Modifier.size(16.dp),
-                            tint = colors.onSurfaceVariantSummary,
-                        )
-                    },
-                    onClick = { activeLicense = "Apache-2.0" },
-                )
-                SettingsRow(
-                    title = "MIT License",
-                    summary = "查看全文",
-                    endActions = {
-                        Icon(
-                            imageVector = MiuixIcons.Symbol.ChevronForward.toImageVector(),
-                            contentDescription = "查看全文",
-                            modifier = Modifier.size(16.dp),
-                            tint = colors.onSurfaceVariantSummary,
-                        )
-                    },
-                    onClick = { activeLicense = "MIT" },
+        Spacer(Modifier.height(16.dp))
+        GroupTitle("核心依赖 · 共 ${coreLicenses.size} 项")
+        Spacer(Modifier.height(8.dp))
+        SettingsCard {
+            coreLicenses.forEach { entry ->
+                ValueLine(
+                    label = entry.name,
+                    value = entry.license,
+                    summary = "v${entry.version}",
                 )
             }
-            Spacer(Modifier.height(16.dp))
-            GroupTitle("核心依赖")
-            Spacer(Modifier.height(8.dp))
         }
-
-        items(
-            items = coreLicenses,
-            key = { it.name },
-        ) { entry ->
-            SettingsCard {
-                SettingsRow(
-                    title = entry.name,
-                    summary = "v${entry.version} · ${entry.license}",
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-        }
+        Text(
+            text = "所有核心依赖均为 Apache-2.0，版本号与构建配置同步",
+            fontSize = ts.footnote2.fontSize,
+            color = colors.onSurfaceVariantSummary,
+            modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp),
+        )
     }
 }
 
@@ -147,11 +118,14 @@ private fun LicenseDetailScreen(
             cornerRadius = 16.dp,
             insideMargin = PaddingValues(14.dp),
         ) {
-            Text(
-                text = body,
-                fontSize = ts.footnote2.fontSize,
-                color = colors.onSurfaceVariantSummary,
-            )
+            SelectionContainer {
+                Text(
+                    text = body,
+                    fontSize = ts.footnote2.fontSize,
+                    fontFamily = FontFamily.Monospace,
+                    color = colors.onSurfaceVariantSummary,
+                )
+            }
         }
     }
 }

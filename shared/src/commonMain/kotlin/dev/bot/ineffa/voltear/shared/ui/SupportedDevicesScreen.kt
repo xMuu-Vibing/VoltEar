@@ -8,8 +8,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -22,10 +23,11 @@ import dev.bot.ineffa.voltear.shared.PlatformBackHandler
 import dev.bot.ineffa.voltear.shared.protocol.PbProtocol
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.symbol.ChevronForward
+import top.yukonga.miuix.kmp.icon.symbol.SearchBoxClear
 import top.yukonga.miuix.kmp.overlay.OverlayBottomSheet
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -45,7 +47,8 @@ fun SupportedDevicesScreen(onBack: () -> Unit) {
     val colors = MiuixTheme.colorScheme
     val ts = MiuixTheme.textStyles
     val allIds = PbProtocol.SUPPORTED_PRODUCT_IDS
-    var query by remember { mutableStateOf("") }
+    val queryState = rememberTextFieldState()
+    val query = queryState.text.toString()
     var sheetPid by remember { mutableStateOf<Int?>(null) }
     var contentPid by remember { mutableStateOf(0) }
 
@@ -68,11 +71,23 @@ fun SupportedDevicesScreen(onBack: () -> Unit) {
     ) {
         item(key = "search") {
             TextField(
-                value = query,
-                onValueChange = { query = it },
+                state = queryState,
                 modifier = Modifier.fillMaxWidth(),
                 label = "搜索型号、产品名或 0x 编号",
-                singleLine = true,
+                lineLimits = TextFieldLineLimits.SingleLine,
+                trailingIcon = if (query.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { queryState.clearText() }) {
+                            Icon(
+                                imageVector = MiuixIcons.Symbol.SearchBoxClear.toImageVector(),
+                                contentDescription = "清空搜索",
+                                tint = colors.onSurfaceVariantSummary,
+                            )
+                        }
+                    }
+                } else {
+                    null
+                },
             )
             Spacer(Modifier.height(12.dp))
             GroupTitle("已知型号 · 共 ${matched.size} / ${allIds.size}")
@@ -94,26 +109,17 @@ fun SupportedDevicesScreen(onBack: () -> Unit) {
                 }
             }
         } else {
-            items(
-                items = matched,
-                key = { it },
-            ) { productId ->
+            item(key = "device-list") {
                 SettingsCard {
-                    SettingsRow(
-                        title = PbProtocol.modelName(productId),
-                        summary = "${PbProtocol.productName(productId)} · ${formatProductIdHex(productId)}",
-                        endActions = {
-                            Icon(
-                                imageVector = MiuixIcons.Symbol.ChevronForward.toImageVector(),
-                                contentDescription = "查看设备信息",
-                                modifier = Modifier.size(16.dp),
-                                tint = colors.onSurfaceVariantSummary,
-                            )
-                        },
-                        onClick = { sheetPid = productId },
-                    )
+                    matched.forEach { productId ->
+                        SettingsRow(
+                            title = PbProtocol.modelName(productId),
+                            summary = "${PbProtocol.productName(productId)} · ${formatProductIdHex(productId)}",
+                            endActions = { SettingsChevron("查看设备信息") },
+                            onClick = { sheetPid = productId },
+                        )
+                    }
                 }
-                Spacer(Modifier.height(8.dp))
             }
         }
     }

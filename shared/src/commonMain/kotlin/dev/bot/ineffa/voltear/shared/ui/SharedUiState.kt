@@ -450,6 +450,13 @@ class SharedUiState(
         }
     }
 
+    fun copyLogEntry(entry: LogEntry): String {
+        val text = "${entry.time}  ${entry.message}"
+        return platform.copyText("VoltEar 日志", text)
+            .map { "已复制 ${entry.time} 日志" }
+            .getOrElse { "复制失败：${it.message ?: it::class.simpleName}" }
+    }
+
     fun clearLogs() {
         onMain {
             logs.clear()
