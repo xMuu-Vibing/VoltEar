@@ -1,7 +1,9 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.plugin.compose")
-    id("org.jetbrains.compose")
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.compose.multiplatform)
 }
 
 android {
@@ -12,15 +14,17 @@ android {
     val signingKeyAlias = providers.environmentVariable("ANDROID_KEY_ALIAS")
     val signingKeyPassword = providers.environmentVariable("ANDROID_KEY_PASSWORD")
     compileSdk {
-        version = release(37) { minorApiLevel = 2 }
+        version = release(libs.versions.compile.sdk.asProvider().get().toInt()) {
+            minorApiLevel = libs.versions.compile.sdk.minor.get().toInt()
+        }
     }
 
     defaultConfig {
         applicationId = "dev.bot.ineffa.voltear"
-        minSdk = 24
-        targetSdk = 36
-        versionCode = 88
-        versionName = "4.0.0"
+        minSdk = libs.versions.min.sdk.get().toInt()
+        targetSdk = libs.versions.target.sdk.get().toInt()
+        versionCode = libs.versions.app.version.code.get().toInt()
+        versionName = libs.versions.app.version.name.get()
     }
 
     signingConfigs {
@@ -69,21 +73,21 @@ android {
 
 kotlin {
     compilerOptions {
-        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11)
+        jvmTarget.set(JvmTarget.JVM_11)
     }
 }
 
 dependencies {
     implementation(project(":shared"))
-    implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.activity:activity-compose:1.13.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.lifecycle.runtime.ktx)
 
-    implementation("org.jetbrains.compose.runtime:runtime:1.13.0")
-    implementation("org.jetbrains.compose.foundation:foundation:1.13.0")
-    implementation("org.jetbrains.compose.ui:ui:1.13.0")
-    implementation("org.jetbrains.compose.animation:animation:1.13.0")
+    implementation(libs.compose.runtime)
+    implementation(libs.compose.foundation)
+    implementation(libs.compose.ui)
+    implementation(libs.compose.animation)
 
-    implementation("top.yukonga.miuix.kmp:miuix-ui:0.9.5-rc06")
-    implementation("top.yukonga.miuix.kmp:miuix-icons-symbol:0.9.5-rc06")
+    implementation(libs.miuix.ui)
+    implementation(libs.miuix.icons.symbol)
 }

@@ -1,5 +1,6 @@
 package dev.bot.ineffa.voltear.shared.protocol
 
+import dev.bot.ineffa.voltear.shared.MidiDeviceDescriptor
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import kotlin.random.Random
@@ -14,21 +15,37 @@ import kotlin.time.Instant
  * 覆盖范围是 地址..数据 这一段，不含帧头帧尾。
  */
 private class ByteAccumulator(initialCapacity: Int = 32) {
-    private val bytes = ArrayList<Byte>(initialCapacity)
+    private var bytes = ByteArray(initialCapacity.coerceAtLeast(16))
+    private var count = 0
 
-    val size: Int get() = bytes.size
+    val size: Int get() = count
+
+    private fun ensureCapacity(extra: Int) {
+        val needed = count + extra
+        if (needed <= bytes.size) return
+        var newSize = bytes.size
+        while (newSize < needed) {
+            val doubled = newSize * 2
+            newSize = if (doubled > newSize) doubled else needed
+        }
+        bytes = bytes.copyOf(newSize)
+    }
 
     fun write(value: Int) {
-        bytes.add((value and 0xFF).toByte())
+        ensureCapacity(1)
+        bytes[count++] = (value and 0xFF).toByte()
     }
 
     fun write(source: ByteArray, offset: Int, length: Int) {
-        for (index in offset until offset + length) write(source[index].toInt())
+        if (length <= 0) return
+        ensureCapacity(length)
+        source.copyInto(bytes, destinationOffset = count, startIndex = offset, endIndex = offset + length)
+        count += length
     }
 
-    fun toByteArray(): ByteArray = ByteArray(bytes.size) { bytes[it] }
+    fun toByteArray(): ByteArray = bytes.copyOf(count)
 
-    fun reset() { bytes.clear() }
+    fun reset() { count = 0 }
 }
 
 private fun hex2(value: Int): String = (value and 0xFF).toString(16).uppercase().padStart(2, '0')
@@ -57,6 +74,24 @@ class PbProtocol private constructor() {
         const val CMD_FAULT_RESET = 0x57
         const val CMD_HANDSHAKE = 0x60
         const val CMD_AUTH = 0x61
+
+        val SUPPORTED_PRODUCT_IDS: List<Int> = listOf(
+            0x2140, 0x2150, 0x2141, 0x2142, 0x2151,
+            0x2102, 0x2146, 0x2147, 0x2144, 0x2145,
+            0x2160, 0x2143, 0x2103, 0x2121, 0x2120,
+        )
+
+        /** 忽略虚拟设备（midimanager），优先匹配 ch9347，否则退回首个非虚拟设备。 */
+        fun findPreferredDevice(devices: List<MidiDeviceDescriptor>): MidiDeviceDescriptor? {
+            var fallback: MidiDeviceDescriptor? = null
+            for (device in devices) {
+                val hay = "${device.name} ${device.manufacturer} ${device.product}".lowercase()
+                if (hay.contains("midimanager")) continue
+                if (hay.contains("ch9347")) return device
+                if (fallback == null) fallback = device
+            }
+            return fallback
+        }
 
         /** CRC16-CCITT，多项式 0x1021，可指定初值。 */
         fun crc16ccitt(data: ByteArray, off: Int, len: Int, init: Int): Int {
@@ -142,14 +177,15 @@ class PbProtocol private constructor() {
             return out
         }
 
-        /** 把一帧完整协议字节包成厂商 SysEx。 */
+        /** 把一帧完整协议字节包成厂商 SysEx。帧长必须 <= 127 字节，否则抛出异常。 */
         fun wrapVendorSysex(frame: ByteArray): ByteArray {
             val n = frame.size
+            require(n <= 127) { "Vendor SysEx payload exceeds 127 bytes: $n" }
             val groups = (n + 1) / 2
             val out = ByteArray(VENDOR_HEAD.size + 1 + groups * 3 + 1)
             var k = 0
             for (i in VENDOR_HEAD.indices) out[k++] = VENDOR_HEAD[i].toByte()
-            out[k++] = (n and 0x7F).toByte()
+            out[k++] = n.toByte()
             for (g in 0 until groups) {
                 val a = frame[g * 2].toInt() and 0xFF
                 val b = if (g * 2 + 1 < n) frame[g * 2 + 1].toInt() and 0xFF else 0
@@ -309,7 +345,7 @@ class PbProtocol private constructor() {
 
         /** 故障码 → 中文名，对照官方 COMMON_FAULT_MAP。未知码原样打 hex，不猜。 */
         fun faultName(code: Int): String =
-            FAULT_NAME[code] ?: "未知 (" + hex2(code) + ")"
+            FAULT_NAME[code] ?: "未知 (0x${hex2(code)})"
 
         /**
          * 严重度四级，对齐官网 fault-handler.js 的 SEVERITY_MAP：
@@ -373,7 +409,7 @@ class PbProtocol private constructor() {
                 }
                 0xA7 -> if (d.isEmpty()) "—" else "断线类型 " + (
                         DISCONNECT_TYPE[d[0].toInt() and 0xFF]
-                            ?: "未知 (" + hex2(d[0].toInt() and 0xFF) + ")"
+                            ?: "未知 (0x${hex2(d[0].toInt() and 0xFF)})"
                         )
                 else -> hex(d, 0, d.size)
             }
@@ -429,13 +465,14 @@ class PbProtocol private constructor() {
                 m == 'A' -> 10
                 m == 'B' -> 11
                 m == 'C' -> 12
-                else -> 1
+                else -> return "-"
             }
             val day = when {
                 d in '1'..'9' -> d - '0'
                 d in 'A'..'V' -> 10 + (d - 'A')
-                else -> 1
+                else -> return "-"
             }
+            if (month !in 1..12 || day !in 1..31) return "-"
             return "$year/${month.toString().padStart(2, '0')}/${day.toString().padStart(2, '0')}"
         }
 
@@ -643,8 +680,8 @@ class PbProtocol private constructor() {
 
     // ===================== 流式解帧 =====================
 
-    /** 一帧解析结果。 */
-    class Frame(val cmd: Int, val data: ByteArray) {
+    /** 一帧解析结果；保留 crcValid 标记供会话层按 CrcPolicy 决定放行或拒收。 */
+    class Frame(val cmd: Int, val data: ByteArray, val crcValid: Boolean = true) {
         fun dataLen(): Int = data.size
     }
 
@@ -653,6 +690,10 @@ class PbProtocol private constructor() {
      * 所以按字节喂进来，拼出完整帧再交出去。
      */
     class Parser {
+        companion object {
+            const val MAX_FRAME_BODY_SIZE = 512
+        }
+
         private val buf = ByteAccumulator()
         private var inFrame = false
         private var escaped = false
@@ -670,7 +711,17 @@ class PbProtocol private constructor() {
                     continue
                 }
                 if (escaped) {
-                    buf.write(v)
+                    escaped = false
+                    if (buf.size >= MAX_FRAME_BODY_SIZE) {
+                        reset()
+                    } else {
+                        buf.write(v)
+                    }
+                    continue
+                }
+                if (v == PbProtocol.HEAD) {
+                    // 未转义的新帧头：丢弃残缺上一帧并立即重同步，防止丢 TAIL 连毁两帧。
+                    buf.reset()
                     escaped = false
                     continue
                 }
@@ -683,6 +734,10 @@ class PbProtocol private constructor() {
                     val f = decode(buf.toByteArray())
                     if (f != null) out.add(f)
                     buf.reset()
+                    continue
+                }
+                if (buf.size >= MAX_FRAME_BODY_SIZE) {
+                    reset()
                     continue
                 }
                 buf.write(v)
@@ -710,17 +765,16 @@ class PbProtocol private constructor() {
             if (body.size < 3 + dlen + 2) return null
             val crcCalc = PbProtocol.crc16ccitt(body, 0, 3 + dlen, 0)
             val crcGot = (body[3 + dlen].toInt() and 0xFF) or ((body[4 + dlen].toInt() and 0xFF) shl 8)
-            // 对齐官网 check.js：CRC 对不上不丢帧，只记一次告警并照常解析。
-            // 官网注释原话是「不阻断，某些设备可能 CRC 计算方式略有不同」。
-            // 代价是坏帧也可能被采纳，故保留 crcFailCount 计数供排障时判断
-            // 到底是设备 CRC 算法不同（偶尔几次）还是链路噪声（频繁）。
-            if (crcCalc != crcGot) {
+            val crcValid = crcCalc == crcGot
+            // Parser 只做帧结构与 CRC 校验标记，保留原始帧以便排障和兼容不同设备；
+            // 是否放行或丢弃坏帧由上层 ProtocolSession 的 CrcPolicy 显式决定。
+            if (!crcValid) {
                 crcFailCount++
                 lastCrcFailCmd = cmd
             }
             val data = ByteArray(dlen)
             body.copyInto(data, destinationOffset = 0, startIndex = 3, endIndex = 3 + dlen)
-            return Frame(cmd, data)
+            return Frame(cmd, data, crcValid = crcValid)
         }
     }
 
@@ -729,51 +783,49 @@ class PbProtocol private constructor() {
     // ===================== 解析结果对象 =====================
 
     /** 0x50 固定信息。 */
-    class FixedInfo {
-        var hwVersion = 0
-        var bootVersion = 0
-        var appVersion = 0
-        var cellParallel = 0
-        var cellSeries = 0
-        var singleCellCapacity = 0
-        var productId = 0
-
+    data class FixedInfo(
+        val hwVersion: Int = 0,
+        val bootVersion: Int = 0,
+        val appVersion: Int = 0,
+        val cellParallel: Int = 0,
+        val cellSeries: Int = 0,
+        val singleCellCapacity: Int = 0,
+        val productId: Int = 0,
+    ) {
         fun hwText(): String = ver(hwVersion)
         fun bootText(): String = ver(bootVersion)
         fun appText(): String = ver(appVersion)
 
         companion object {
-            fun parse(d: ByteArray): FixedInfo {
-                val f = FixedInfo()
-                f.hwVersion = u16(d, 0)
-                f.bootVersion = u16(d, 2)
-                f.appVersion = u16(d, 6)
-                f.cellParallel = if (d.size > 10) d[10].toInt() and 0xFF else 0
-                f.cellSeries = if (d.size > 11) d[11].toInt() and 0xFF else 0
-                f.singleCellCapacity = u16(d, 12)
-                f.productId = u16(d, 14)
-                return f
-            }
+            fun parse(d: ByteArray): FixedInfo = FixedInfo(
+                hwVersion = u16(d, 0),
+                bootVersion = u16(d, 2),
+                appVersion = u16(d, 6),
+                cellParallel = if (d.size > 10) d[10].toInt() and 0xFF else 0,
+                cellSeries = if (d.size > 11) d[11].toInt() and 0xFF else 0,
+                singleCellCapacity = u16(d, 12),
+                productId = u16(d, 14),
+            )
 
             private fun ver(v: Int): String = "V" + ((v shr 8) and 0xFF) + "." + (v and 0xFF)
         }
     }
 
     /** 0x51 动态信息。 */
-    class DynamicInfo {
-        var current = 0          // mA，正充负放
-        var voltage = 0          // mV
-        var cellMaxTemp = 0      // ℃（已转有符号）
-        var cellMinTemp = 0
-        var mosMaxTemp = 0
-        var lastFaultCode = 0
-        var faultCount = 0
-        var soc = 0
-        var soh = 0
-        var fullChargeCapacity = 0   // mAh
-        var remainingCapacity = 0    // mAh
-        var cycleCount = 0
-
+    data class DynamicInfo(
+        val current: Int = 0,          // mA，正充负放
+        val voltage: Int = 0,          // mV
+        val cellMaxTemp: Int = 0,      // ℃（已转有符号）
+        val cellMinTemp: Int = 0,
+        val mosMaxTemp: Int = 0,
+        val lastFaultCode: Int = 0,
+        val faultCount: Int = 0,
+        val soc: Int = 0,
+        val soh: Int = 0,
+        val fullChargeCapacity: Int = 0,   // mAh
+        val remainingCapacity: Int = 0,    // mAh
+        val cycleCount: Int = 0,
+    ) {
         fun currentText(): String = when {
             current > 10 -> "$current mA（充电）"
             current < -10 -> "$current mA（放电）"
@@ -783,22 +835,20 @@ class PbProtocol private constructor() {
         fun voltageText(): String = "${voltage / 1000}.${(voltage % 1000).toString().padStart(3, '0')} V"
 
         companion object {
-            fun parse(d: ByteArray): DynamicInfo {
-                val x = DynamicInfo()
-                x.current = i32(d, 0)
-                x.voltage = u16(d, 4)
-                x.cellMaxTemp = if (d.size > 6) s8(d[6]) else 0
-                x.cellMinTemp = if (d.size > 7) s8(d[7]) else 0
-                x.mosMaxTemp = if (d.size > 8) s8(d[8]) else 0
-                x.lastFaultCode = if (d.size > 9) d[9].toInt() and 0xFF else 0
-                x.faultCount = u16(d, 10)
-                x.soc = if (d.size > 12) d[12].toInt() and 0xFF else 0
-                x.soh = if (d.size > 13) d[13].toInt() and 0xFF else 0
-                x.fullChargeCapacity = u16(d, 14)
-                x.remainingCapacity = u16(d, 16)
-                x.cycleCount = u16(d, 18)
-                return x
-            }
+            fun parse(d: ByteArray): DynamicInfo = DynamicInfo(
+                current = i32(d, 0),
+                voltage = u16(d, 4),
+                cellMaxTemp = if (d.size > 6) s8(d[6]) else 0,
+                cellMinTemp = if (d.size > 7) s8(d[7]) else 0,
+                mosMaxTemp = if (d.size > 8) s8(d[8]) else 0,
+                lastFaultCode = if (d.size > 9) d[9].toInt() and 0xFF else 0,
+                faultCount = u16(d, 10),
+                soc = if (d.size > 12) d[12].toInt() and 0xFF else 0,
+                soh = if (d.size > 13) d[13].toInt() and 0xFF else 0,
+                fullChargeCapacity = u16(d, 14),
+                remainingCapacity = u16(d, 16),
+                cycleCount = u16(d, 18),
+            )
         }
     }
 

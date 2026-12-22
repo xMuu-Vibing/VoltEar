@@ -17,9 +17,9 @@ class WebMidiTransport : MidiTransport {
     override suspend fun listDevices(): List<MidiDeviceDescriptor> {
         val midiAccess = ensureAccess()
         val count = midiInputCount(midiAccess)
-        return (0 until count).map { index ->
-            midiDeviceDescriptor(midiAccess, index)
-        }
+        return (0 until count)
+            .map { index -> midiDeviceDescriptor(midiAccess, index) }
+            .filter { it.inputId.isNotEmpty() && it.outputId.isNotEmpty() }
     }
 
     override suspend fun open(device: MidiDeviceDescriptor, receiver: MidiMessageReceiver) {
@@ -31,19 +31,40 @@ class WebMidiTransport : MidiTransport {
             ?: error("MIDI output is no longer available: ${device.name}")
         input = inputPort
         output = outputPort
-        attachMidiInput(inputPort) { hex -> receiver.onMessage(hexToBytes(hex)) }
+        attachMidiInput(inputPort) { hex ->
+            if (hex.isNotEmpty()) {
+                receiver.onMessage(hexToBytes(hex))
+            }
+        }
     }
 
     override suspend fun send(data: ByteArray) {
+        if (data.isEmpty()) return
         val midiOutput = output ?: error("MIDI device is not open")
         sendMidi(midiOutput, bytesToHex(data))
     }
 
     override suspend fun close() {
-        input?.let(::closeMidiPort)
-        output?.let(::closeMidiPort)
+        releasePorts()
+    }
+
+    override fun dispose() {
+        releasePorts()
+        access = null
+    }
+
+    private fun releasePorts() {
+        val currentInput = input
+        val currentOutput = output
         input = null
         output = null
+        if (currentInput != null) {
+            detachMidiInput(currentInput)
+            closeMidiPort(currentInput)
+        }
+        if (currentOutput != null && currentOutput !== currentInput) {
+            closeMidiPort(currentOutput)
+        }
     }
 
     private suspend fun ensureAccess(): JsAny {
@@ -67,7 +88,7 @@ private fun requestMidiAccess(
     onSuccess: (JsAny) -> Unit,
     onFailure: (String) -> Unit,
 ): Unit = js(
-    """navigator.requestMIDIAccess({ sysex: true }).then(onSuccess).catch(error => onFailure(error.message || 'Web MIDI access was denied'))""",
+    """(() => { if (typeof navigator === 'undefined' || typeof navigator.requestMIDIAccess !== 'function') { onFailure('Web MIDI is not supported in this browser'); return; } navigator.requestMIDIAccess({ sysex: true }).then(onSuccess).catch(error => onFailure((error && error.message) || 'Web MIDI access was denied')); })()""",
 )
 
 @OptIn(ExperimentalWasmJsInterop::class)
@@ -75,7 +96,11 @@ private fun midiInputCount(access: JsAny): Int = js("Array.from(access.inputs.va
 
 @OptIn(ExperimentalWasmJsInterop::class)
 private fun midiDeviceDescriptor(access: JsAny, index: Int): MidiDeviceDescriptor {
-    val fields = midiDeviceFields(access, index).split('\u0001')
+    val raw = midiDeviceFields(access, index)
+    if (raw.isEmpty()) {
+        return MidiDeviceDescriptor(id = "", name = "", inputId = "", outputId = "")
+    }
+    val fields = raw.split('\u0001')
     return MidiDeviceDescriptor(
         id = fields.getOrElse(0) { "" },
         inputId = fields.getOrElse(0) { "" },
@@ -88,7 +113,7 @@ private fun midiDeviceDescriptor(access: JsAny, index: Int): MidiDeviceDescripto
 
 @OptIn(ExperimentalWasmJsInterop::class)
 private fun midiDeviceFields(access: JsAny, index: Int): String = js(
-    """(() => { const i = Array.from(access.inputs.values())[index]; const o = Array.from(access.outputs.values()).find(p => p.name === i.name && p.manufacturer === i.manufacturer); return [i.id, o ? o.id : '', i.name || '', i.manufacturer || '', i.name || ''].join('\u0001'); })()""",
+    """(() => { const i = Array.from(access.inputs.values())[index]; if (!i) return ''; const outputs = Array.from(access.outputs.values()); const iName = (i.name || '').trim(); const iMfc = (i.manufacturer || '').trim(); const norm = s => (s || '').trim().toLowerCase().replace(/[\s_-]*(midi\s*)?(in|out|input|output)$/i, '').trim(); const iNorm = norm(iName); const o = outputs.find(p => p.id && p.id === i.id) || outputs.find(p => iNorm !== '' && norm(p.name) === iNorm && (p.manufacturer || '').trim() === iMfc) || outputs.find(p => (p.name || '').trim() === iName && (p.manufacturer || '').trim() === iMfc) || null; return [i.id || '', o ? (o.id || '') : '', iName, iMfc, iName].join('\u0001'); })()""",
 )
 
 @OptIn(ExperimentalWasmJsInterop::class)
@@ -103,16 +128,23 @@ private fun midiOutputPort(access: JsAny, id: String): JsAny? = js(
 
 @OptIn(ExperimentalWasmJsInterop::class)
 private fun attachMidiInput(input: JsAny, receiver: (String) -> Unit): Unit = js(
-    """input.onmidimessage = event => receiver(Array.from(event.data).map(v => v.toString(16).padStart(2, '0')).join(''))""",
+    """(() => { input.onmidimessage = event => { if (!event || !event.data) return; receiver(Array.from(event.data).map(v => v.toString(16).padStart(2, '0')).join('')); }; })()""",
+)
+
+@OptIn(ExperimentalWasmJsInterop::class)
+private fun detachMidiInput(input: JsAny): Unit = js(
+    """(() => { try { input.onmidimessage = null; } catch (_) {} })()""",
 )
 
 @OptIn(ExperimentalWasmJsInterop::class)
 private fun sendMidi(output: JsAny, hex: String): Unit = js(
-    """output.send(new Uint8Array(hex.match(/.{1,2}/g).map(byte => parseInt(byte, 16))))""",
+    """(() => { if (!hex || hex.length === 0) return; const parts = hex.match(/.{1,2}/g); if (!parts || parts.length === 0) return; output.send(new Uint8Array(parts.map(byte => parseInt(byte, 16)))); })()""",
 )
 
 @OptIn(ExperimentalWasmJsInterop::class)
-private fun closeMidiPort(port: JsAny): Unit = js("port.close()")
+private fun closeMidiPort(port: JsAny): Unit = js(
+    """(() => { try { if (port && typeof port.close === 'function') port.close(); } catch (_) {} })()""",
+)
 
 private fun bytesToHex(data: ByteArray): String = buildString(data.size * 2) {
     data.forEach { append((it.toInt() and 0xFF).toString(16).padStart(2, '0')) }
