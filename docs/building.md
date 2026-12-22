@@ -74,7 +74,8 @@
   - `android`：单次 `./gradlew --no-daemon :shared:testAndroidHostTest :app:assembleRelease`（覆盖单测、R8 与 `lintVitalRelease`）。
   - `wasm`：Pull Request 阶段仅验证 `./gradlew --no-daemon :shared:compileKotlinWasmJs`，推送 `main` 时构建完整的 `./gradlew --no-daemon :shared:wasmJsBrowserDistribution`。
 - **Snapshot（`.github/workflows/snapshot.yml`）**：推送 `main` 时构建签名快照 APK 并上传为 Artifact（保留 14 天）。
-- **Release（`.github/workflows/release.yml`）**：推送 `v*` tag 时先校验 tag 与 `gradle/libs.versions.toml` 中的 `app-version-name` 一致，再构建签名 APK 并发布到 GitHub Release。
+- **Release（`.github/workflows/release.yml`）**：推送 `v*` tag 时先校验 tag 与 `gradle/libs.versions.toml` 中的 `app-version-name` 一致，再并行构建签名 APK（`VoltEar_<version>.apk`）与 Web/Wasm 静态包（`VoltEar_web_<version>.tar.gz`，排除 `*.map` 并为 `shared.js` 附加 `?v=<version>`），最后统一发布到 GitHub Release；含 `-` 的 tag 自动标记为 prerelease。
+- **GitHub Pages（`.github/workflows/pages.yml`）**：在 `main` 推送、Release 变更、`Release` 工作流成功完成或手动触发时，将最新正式（非 prerelease）Release 的 Web 包部署到站点根路径 `/`，同时将最新 `main` 构建部署到 `/snapshot/`（标题标记为 `VoltEar (Snapshot)`，并附加 `?v=<short_sha>` 防缓存）。在尚无正式 Web 产物前，根目录会自动跳转至 `/snapshot/`。启用前需将仓库设为公开，并在 GitHub 仓库 `Settings → Pages → Source` 中选择 **GitHub Actions**。
 
 推荐配置以下 GitHub Actions Secrets：
 

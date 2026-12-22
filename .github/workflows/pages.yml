@@ -1,0 +1,154 @@
+name: GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  release:
+    types: [published, edited, deleted]
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out main for snapshot build
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build snapshot WasmJS distribution
+        run: ./gradlew --no-daemon :shared:wasmJsBrowserDistribution
+
+      - name: Assemble site (release root + snapshot subpath)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rm -rf _site "$RUNNER_TEMP/release-web" "$RUNNER_TEMP/release-extract"
+          mkdir -p _site/snapshot
+
+          cp -r shared/build/dist/wasmJs/productionExecutable/. _site/snapshot/
+          find _site/snapshot -name '*.map' -delete
+
+          short_sha="$(git rev-parse --short=7 HEAD)"
+          sed -i 's|<title>VoltEar</title>|<title>VoltEar (Snapshot)</title>|g' _site/snapshot/index.html
+          sed -i "s|src=\"shared\\.js\"|src=\"shared.js?v=${short_sha}\"|g" _site/snapshot/index.html
+          grep -q '<title>VoltEar (Snapshot)</title>' _site/snapshot/index.html
+          grep -q "shared.js?v=${short_sha}" _site/snapshot/index.html
+
+          release_tag="$(
+            gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=30" | jq -r '
+              [ .[]
+                | select(.draft == false and .prerelease == false)
+                | select(any(.assets[]?; (.name | test("^VoltEar_web_.*\\.tar\\.gz$"))))
+              ][0].tag_name // empty
+            '
+          )"
+
+          if [[ -n "$release_tag" ]]; then
+            echo "Deploying formal release ${release_tag} to /"
+            mkdir -p "$RUNNER_TEMP/release-web" "$RUNNER_TEMP/release-extract"
+            gh release download "$release_tag" \
+              --repo "$GITHUB_REPOSITORY" \
+              --pattern 'VoltEar_web_*.tar.gz' \
+              --dir "$RUNNER_TEMP/release-web"
+            tarball="$(find "$RUNNER_TEMP/release-web" -maxdepth 1 -type f -name 'VoltEar_web_*.tar.gz' | head -n 1)"
+            if [[ -z "$tarball" ]]; then
+              echo "ERROR: Downloaded release web tarball not found for ${release_tag}" >&2
+              exit 1
+            fi
+            tar -xzf "$tarball" -C "$RUNNER_TEMP/release-extract"
+            rm -rf "$RUNNER_TEMP/release-extract/snapshot"
+            cp -r "$RUNNER_TEMP/release-extract/." _site/
+          else
+            echo "No formal release with web bundle found yet; writing redirect page to /snapshot/"
+            cat > _site/index.html <<EOF
+          <!doctype html>
+          <html lang="zh-CN">
+          <head>
+              <meta charset="utf-8">
+              <meta name="viewport" content="width=device-width, initial-scale=1.0">
+              <meta http-equiv="refresh" content="0; url=./snapshot/">
+              <title>VoltEar</title>
+              <style>
+                  html, body {
+                      margin: 0;
+                      height: 100%;
+                      display: flex;
+                      align-items: center;
+                      justify-content: center;
+                      padding: 24px;
+                      box-sizing: border-box;
+                      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+                      background: #f5f5f7;
+                      color: #1d1d1f;
+                  }
+                  .card {
+                      max-width: 420px;
+                      padding: 24px 28px;
+                      border-radius: 16px;
+                      background: #ffffff;
+                      box-shadow: 0 8px 30px rgba(0, 0, 0, 0.08);
+                      line-height: 1.6;
+                  }
+                  h1 { margin: 0 0 10px; font-size: 20px; }
+                  p { margin: 0 0 10px; font-size: 14px; color: #48484a; }
+                  a { color: #007aff; text-decoration: none; }
+                  a:hover { text-decoration: underline; }
+              </style>
+          </head>
+          <body>
+              <div class="card">
+                  <h1>VoltEar Web</h1>
+                  <p>当前尚未发布包含 Web 产物的正式版本，正在前往最新快照版。</p>
+                  <p><a href="./snapshot/">立即进入 Snapshot 版本</a></p>
+                  <p><a href="https://github.com/${GITHUB_REPOSITORY}/releases">查看 GitHub Releases</a></p>
+              </div>
+          </body>
+          </html>
+          EOF
+          fi
+
+          touch _site/.nojekyll
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
