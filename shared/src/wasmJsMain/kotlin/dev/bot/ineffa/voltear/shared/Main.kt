@@ -6,6 +6,6 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 @OptIn(ExperimentalComposeUiApi::class)
 fun main() {
     ComposeViewport {
-        VoltEarApp(WebMidiTransport())
+        VoltEarApp(WebMidiTransport(), WebPlatformServices())
     }
 }
