@@ -471,6 +471,19 @@ private fun AboutScreen(onOpenLicenses: () -> Unit, onBack: () -> Unit) {
                 )
             }
 
+            Spacer(Modifier.height(16.dp))
+            GroupTitle("协议来源")
+            Spacer(Modifier.height(8.dp))
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                cornerRadius = 16.dp,
+                insideMargin = PaddingValues(vertical = 8.dp),
+            ) {
+                Line("官方来源", "CUKTECH 官方调试页")
+                Line("网址", "https://cuktech.com.cn/powerbank_support.html")
+                Line("同步日期", "2026-12-22")
+            }
+
             Spacer(Modifier.height(120.dp))
         }
     }
