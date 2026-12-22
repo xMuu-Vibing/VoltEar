@@ -51,6 +51,12 @@ private class ByteAccumulator(initialCapacity: Int = 32) {
 private fun hex2(value: Int): String = (value and 0xFF).toString(16).uppercase().padStart(2, '0')
 private fun hex4(value: Int): String = (value and 0xFFFF).toString(16).uppercase().padStart(4, '0').let { "0x$it" }
 
+/** USB-MIDI SysEx 通道封装模式：旧版 CH9347 与新版 KTKUPT。 */
+enum class TransportMode(val label: String) {
+    CH9347("CH9347"),
+    KTKUPT("KTKUPT"),
+}
+
 class PbProtocol private constructor() {
 
     companion object {
@@ -82,16 +88,29 @@ class PbProtocol private constructor() {
             0x214A, 0x2170, 0x2131, 0x2171,
         )
 
-        /** 忽略虚拟设备（midimanager），优先匹配 ch9347，否则退回首个非虚拟设备。 */
+        /**
+         * 忽略虚拟设备（midimanager），优先匹配 CH9347，其次匹配 KTKUPT/CUKTECH，
+         * 否则退回首个非虚拟设备。
+         */
         fun findPreferredDevice(devices: List<MidiDeviceDescriptor>): MidiDeviceDescriptor? {
+            var ktkuptCandidate: MidiDeviceDescriptor? = null
             var fallback: MidiDeviceDescriptor? = null
             for (device in devices) {
                 val hay = "${device.name} ${device.manufacturer} ${device.product}".lowercase()
                 if (hay.contains("midimanager")) continue
                 if (hay.contains("ch9347")) return device
+                if (ktkuptCandidate == null && (hay.contains("ktkupt") || hay.contains("cuktech"))) {
+                    ktkuptCandidate = device
+                }
                 if (fallback == null) fallback = device
             }
-            return fallback
+            return ktkuptCandidate ?: fallback
+        }
+
+        /** 对齐官方 check-index.js：设备标识含 CH9347 用旧库，其余默认先按 KTKUPT 处理。 */
+        fun detectTransportMode(device: MidiDeviceDescriptor): TransportMode {
+            val hay = "${device.name} ${device.manufacturer} ${device.product}".uppercase()
+            return if (hay.contains("CH9347")) TransportMode.CH9347 else TransportMode.KTKUPT
         }
 
         /** CRC16-CCITT，多项式 0x1021，可指定初值。 */
@@ -148,6 +167,83 @@ class PbProtocol private constructor() {
 
         val VENDOR_HEAD = intArrayOf(0xF0, 0x00, 0x22, 0x21, 0x00)
         const val SYSEX_END = 0xF7
+        const val KTKUPT_CMD_INIT = 0x00
+        const val KTKUPT_CMD_DATA = 0x11
+        const val KTKUPT_CHUNK_SIZE = 32
+        const val CH9347_CHUNK_SIZE = 31
+
+        /**
+         * 构造 KTKUPT 初始化探测帧：F0 00 22 21 00 00 F7。
+         * 设备回同样 cmd=0x00 的 SysEx 表示就绪。
+         */
+        fun buildKtkUptInit(): ByteArray = byteArrayOf(
+            0xF0.toByte(), 0x00, 0x22, 0x21, 0x00, KTKUPT_CMD_INIT.toByte(), SYSEX_END.toByte(),
+        )
+
+        /**
+         * 构造 KTKUPT SysEx 封装帧：F0 00 22 21 <len> <cmd> <每2字节压成3个7位字节...> F7。
+         * 与 CH9347 不同，头部 len 与 cmd 顺序相反，且高位字节在前：
+         *   字节1 = ((a & 0x80) >> 3) | ((b & 0x80) >> 5)
+         *   字节2 = a & 0x7F
+         *   字节3 = b & 0x7F
+         */
+        fun wrapKtkUptSysex(frame: ByteArray, cmd: Int = KTKUPT_CMD_DATA): ByteArray {
+            val n = frame.size
+            require(n <= 127) { "KTKUPT SysEx payload exceeds 127 bytes: $n" }
+            val groups = (n + 1) / 2
+            val out = ByteArray(6 + groups * 3 + 1)
+            var k = 0
+            out[k++] = 0xF0.toByte()
+            out[k++] = 0x00
+            out[k++] = 0x22
+            out[k++] = 0x21
+            out[k++] = n.toByte()
+            out[k++] = (cmd and 0x7F).toByte()
+            for (g in 0 until groups) {
+                val a = frame[g * 2].toInt() and 0xFF
+                val b = if (g * 2 + 1 < n) frame[g * 2 + 1].toInt() and 0xFF else 0
+                val hi = ((a and 0x80) shr 3) or ((b and 0x80) shr 5)
+                out[k++] = hi.toByte()
+                out[k++] = (a and 0x7F).toByte()
+                out[k++] = (b and 0x7F).toByte()
+            }
+            out[k] = SYSEX_END.toByte()
+            return out
+        }
+
+        /** 按 KTKUPT 32 字节分片封装 SysEx（总长上限 512 字节）。 */
+        fun wrapKtkUptSysexChunks(frame: ByteArray, cmd: Int = KTKUPT_CMD_DATA): List<ByteArray> {
+            require(frame.size <= 512) { "KTKUPT payload exceeds 512 bytes: ${frame.size}" }
+            if (frame.isEmpty()) return listOf(wrapKtkUptSysex(frame, cmd))
+            val out = ArrayList<ByteArray>((frame.size + KTKUPT_CHUNK_SIZE - 1) / KTKUPT_CHUNK_SIZE)
+            var offset = 0
+            while (offset < frame.size) {
+                val end = minOf(offset + KTKUPT_CHUNK_SIZE, frame.size)
+                out.add(wrapKtkUptSysex(frame.copyOfRange(offset, end), cmd))
+                offset = end
+            }
+            return out
+        }
+
+        /** 按当前通道模式封装并分片协议帧。 */
+        fun wrapSysexPackets(frame: ByteArray, mode: TransportMode): List<ByteArray> = when (mode) {
+            TransportMode.CH9347 -> {
+                if (frame.size <= CH9347_CHUNK_SIZE) {
+                    listOf(wrapVendorSysex(frame))
+                } else {
+                    require(frame.size <= 512) { "CH9347 payload exceeds 512 bytes: ${frame.size}" }
+                    val out = ArrayList<ByteArray>((frame.size + CH9347_CHUNK_SIZE - 1) / CH9347_CHUNK_SIZE)
+                    var offset = 0
+                    while (offset < frame.size) {
+                        val end = minOf(offset + CH9347_CHUNK_SIZE, frame.size)
+                        out.add(wrapVendorSysex(frame.copyOfRange(offset, end)))
+                        offset = end
+                    }
+                    out
+                }
+            }
+            TransportMode.KTKUPT -> wrapKtkUptSysexChunks(frame)
+        }
 
         /**
          * 构造厂商控制帧：F0 00 22 21 <type> <len> <明文数据> F7。
@@ -592,17 +688,18 @@ class PbProtocol private constructor() {
 
     // ===================== 解封装与解帧 =====================
 
-    class VendorSysexUnwrapper {
+    class VendorSysexUnwrapper(initialMode: TransportMode = TransportMode.CH9347) {
 
-        /** 一条非 0x00 的厂商控制帧（如 0x55 初始化、0x2A 主动上报）。 */
+        /** 一条非业务数据控制帧（CH9347 非 0x00 如 0x55/0x2A；KTKUPT 的 0x00 初始化应答）。 */
         class Ctrl(val type: Int, val payload: ByteArray) {
             fun hex(): String = PbProtocol.hex(payload, 0, payload.size)
         }
 
+        private var mode: TransportMode = initialMode
         private val raw = ByteAccumulator()
         private val probe = ByteAccumulator()
         private val body = ByteAccumulator()
-        private var state = 0      // 0=普通 1=探测厂商头 2=读type 3=读长度 4=收数据 5=等F7
+        private var state = 0      // 0=普通 1=探测厂商头 2=第4字节 3=第5字节 4=收数据 5=等F7
         private var headIdx = 0
         private var frameType = 0
         private var needLen = 0
@@ -635,7 +732,7 @@ class PbProtocol private constructor() {
                     }
 
                     1 -> {
-                        // 逐字节比对 F0 00 22 21（只比前 4 个，第 5 个是类型码）
+                        // 逐字节比对 F0 00 22 21（前 4 字节，后续 2 字节按 mode 解析）
                         if (v == (PbProtocol.VENDOR_HEAD[headIdx] and 0xFF)) {
                             probe.write(v)
                             headIdx++
@@ -643,22 +740,55 @@ class PbProtocol private constructor() {
                         } else {
                             val pr = probe.toByteArray()
                             raw.write(pr, 0, pr.size)
-                            raw.write(v)
-                            probe.reset()
-                            state = 0
+                            if (v == 0xF0) {
+                                probe.reset()
+                                probe.write(v)
+                                headIdx = 1
+                            } else {
+                                raw.write(v)
+                                probe.reset()
+                                state = 0
+                            }
                         }
                     }
 
                     2 -> {
-                        frameType = v and 0x7F
-                        state = 3
+                        if (v == 0xF0) {
+                            probe.reset()
+                            probe.write(v)
+                            headIdx = 1
+                            state = 1
+                        } else if (v == 0xF7) {
+                            probe.reset()
+                            state = 0
+                        } else if (mode == TransportMode.CH9347) {
+                            frameType = v and 0x7F
+                            state = 3
+                        } else {
+                            needLen = v and 0x7F
+                            state = 3
+                        }
                     }
 
                     3 -> {
-                        needLen = v and 0x7F
-                        body.reset()
-                        packed = 0
-                        state = if (needLen == 0) 5 else 4
+                        if (v == 0xF0) {
+                            probe.reset()
+                            probe.write(v)
+                            headIdx = 1
+                            state = 1
+                        } else if (v == 0xF7) {
+                            probe.reset()
+                            state = 0
+                        } else {
+                            if (mode == TransportMode.CH9347) {
+                                needLen = v and 0x7F
+                            } else {
+                                frameType = v and 0x7F
+                            }
+                            body.reset()
+                            packed = 0
+                            state = if (needLen == 0) 5 else 4
+                        }
                     }
 
                     4 -> {
@@ -671,55 +801,85 @@ class PbProtocol private constructor() {
                             body.reset()
                             packed = 0
                         } else if (v == 0xF7) {
-                            // 帧体结束 —— v1.7 的真正 bug 就在这里。
-                            // 旧代码只在 needLen==0 时才进 state 5 收尾，
-                            // 收完数据字节后状态一直卡在 4，F7 被当成数据字节吃掉，
-                            // 整帧永不发出 → 设备明明回了，App 却判超时。
-                            val done = body.toByteArray()
-                            if (frameType == 0x00) {
-                                raw.write(done, 0, done.size)
-                            } else if (ctrl != null) {
-                                ctrl.add(Ctrl(frameType, done))
-                            }
+                            finishSysEx(ctrl)
                             body.reset()
                             probe.reset()
                             packed = 0
                             state = 0
-                        } else if (frameType == 0x00) {
-                            // 协议帧：7 位打包，每 3 字节还原 2 字节
-                            tmp[packed++] = v and 0x7F
-                            if (packed == 3) {
-                                val a = tmp[0]
-                                val hi = tmp[1] and 0x03
-                                val bb = tmp[2]
-                                if (body.size < needLen) body.write(a or ((hi and 1) shl 7))
-                                if (body.size < needLen) body.write(bb or (((hi shr 1) and 1) shl 7))
-                                packed = 0
+                        } else if (mode == TransportMode.CH9347) {
+                            if (frameType == 0x00) {
+                                // CH9347 协议帧：7 位打包 [aLo, hi, bLo]
+                                tmp[packed++] = v and 0x7F
+                                if (packed == 3) {
+                                    val a = tmp[0]
+                                    val hi = tmp[1] and 0x03
+                                    val bb = tmp[2]
+                                    if (body.size < needLen) body.write(a or ((hi and 1) shl 7))
+                                    if (body.size < needLen) body.write(bb or (((hi shr 1) and 1) shl 7))
+                                    packed = 0
+                                }
+                            } else {
+                                // 控制帧：明文 7 位值，不打包
+                                if (body.size < needLen) body.write(v and 0x7F)
                             }
                         } else {
-                            // 控制帧：明文 7 位值，不打包
-                            if (body.size < needLen) body.write(v and 0x7F)
+                            // KTKUPT：7 位打包 [hi, aLo, bLo]
+                            tmp[packed++] = v and 0x7F
+                            if (packed == 3) {
+                                val hi = tmp[0]
+                                val aLo = tmp[1]
+                                val bLo = tmp[2]
+                                if (body.size < needLen) body.write(aLo or ((hi and 0x10) shl 3))
+                                if (body.size < needLen) body.write(bLo or ((hi and 0x04) shl 5))
+                                packed = 0
+                            }
                         }
                     }
 
                     5 -> {
                         if (v == 0xF7) {
-                            val got = body.toByteArray()
-                            if (frameType == 0x00) {
-                                raw.write(got, 0, got.size)
-                            } else if (ctrl != null) {
-                                ctrl.add(Ctrl(frameType, got))
-                            }
+                            finishSysEx(ctrl)
+                            body.reset()
+                            probe.reset()
+                            state = 0
+                        } else if (v == 0xF0) {
+                            probe.reset()
+                            probe.write(v)
+                            headIdx = 1
+                            body.reset()
+                            packed = 0
+                            state = 1
+                        } else {
+                            body.reset()
+                            probe.reset()
+                            state = 0
                         }
-                        body.reset()
-                        probe.reset()
-                        state = 0
                     }
 
                     else -> state = 0
                 }
             }
             drain(out)
+        }
+
+        private fun finishSysEx(ctrl: MutableList<Ctrl>?) {
+            val done = body.toByteArray()
+            when (mode) {
+                TransportMode.CH9347 -> {
+                    if (frameType == 0x00) {
+                        raw.write(done, 0, done.size)
+                    } else if (ctrl != null) {
+                        ctrl.add(Ctrl(frameType, done))
+                    }
+                }
+                TransportMode.KTKUPT -> {
+                    if (frameType == PbProtocol.KTKUPT_CMD_INIT) {
+                        if (ctrl != null) ctrl.add(Ctrl(frameType, done))
+                    } else {
+                        raw.write(done, 0, done.size)
+                    }
+                }
+            }
         }
 
         /** 把当前累积的净协议字节整体取出来。 */
@@ -730,7 +890,8 @@ class PbProtocol private constructor() {
             }
         }
 
-        fun reset() {
+        fun reset(newMode: TransportMode = this.mode) {
+            mode = newMode
             state = 0; headIdx = 0; frameType = 0; needLen = 0; packed = 0
             raw.reset(); probe.reset(); body.reset()
         }

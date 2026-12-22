@@ -630,4 +630,96 @@ class ProtocolSessionTest {
             compatSession.dispose()
         }
     }
+
+    @Test
+    fun connectUsesKtkUptInitHandshakeAndQueryFlow() = runTest {
+        val ktkuptDevice = MidiDeviceDescriptor(id = "k1", name = "CUKTECH PB")
+        val rxUnwrapper = PbProtocol.VendorSysexUnwrapper(TransportMode.KTKUPT)
+        val rxParser = PbProtocol.Parser()
+        val transport = FakeMidiTransport { t, packet ->
+            if (packet.contentEquals(PbProtocol.buildKtkUptInit())) {
+                t.emitRaw(PbProtocol.buildKtkUptInit())
+                return@FakeMidiTransport
+            }
+            val plain = mutableListOf<ByteArray>()
+            rxUnwrapper.feed(packet, 0, packet.size, plain)
+            val frames = mutableListOf<PbProtocol.Frame>()
+            plain.forEach { chunk -> rxParser.feed(chunk, 0, chunk.size, frames) }
+            for (frame in frames) {
+                when (frame.cmd) {
+                    PbProtocol.CMD_HANDSHAKE -> {
+                        val reply = PbProtocol.wrapKtkUptSysex(
+                            PbProtocol.buildFrame(PbProtocol.CMD_HANDSHAKE, byteArrayOf(0x01, 0x00, 0x10, 0x20, 0x30, 0x40)),
+                        )
+                        t.emitRaw(reply)
+                    }
+                    PbProtocol.CMD_AUTH -> {
+                        val reply = PbProtocol.wrapKtkUptSysex(
+                            PbProtocol.buildFrame(PbProtocol.CMD_AUTH, byteArrayOf(0x00, 0x00)),
+                        )
+                        t.emitRaw(reply)
+                    }
+                    PbProtocol.CMD_DYNAMIC_INFO -> {
+                        val reply = PbProtocol.wrapKtkUptSysexChunks(
+                            PbProtocol.buildFrame(PbProtocol.CMD_DYNAMIC_INFO, dynamicPayload(faultCount = 0)),
+                        )
+                        for (chunk in reply) {
+                            for (b in chunk) t.emitRaw(byteArrayOf(b))
+                        }
+                    }
+                    PbProtocol.CMD_CELL_VOLTAGES -> {
+                        val reply = PbProtocol.wrapKtkUptSysex(
+                            PbProtocol.buildFrame(PbProtocol.CMD_CELL_VOLTAGES, byteArrayOf(0xB8.toByte(), 0x0B)),
+                        )
+                        t.emitRaw(reply)
+                    }
+                }
+            }
+        }
+        val listener = RecordingListener()
+        val session = ProtocolSession(transport, listener, probeDelayMs = 0L, ktkuptInitTimeoutMs = 200L)
+        try {
+            assertTrue(session.connect(ktkuptDevice))
+            assertEquals(TransportMode.KTKUPT, session.transportMode())
+            assertEquals(ProtocolSession.State.AUTHED, session.state())
+            assertContentEquals(PbProtocol.buildKtkUptInit(), transport.sentPackets[0])
+            assertTrue(session.queryLive())
+            assertEquals(1, listener.dynamicInfos.size)
+            assertEquals(75, listener.dynamicInfos[0].soc)
+        } finally {
+            session.dispose()
+        }
+    }
+
+    @Test
+    fun connectFallsBackFromKtkUptToCh9347WhenInitTimesOut() = runTest {
+        val genericDevice = MidiDeviceDescriptor(id = "g1", name = "Generic USB MIDI")
+        val transport = FakeMidiTransport { t, packet ->
+            if (packet.contentEquals(PbProtocol.buildKtkUptInit())) {
+                return@FakeMidiTransport
+            }
+            val frame = t.decodeFrame(packet) ?: return@FakeMidiTransport
+            when (frame.cmd) {
+                PbProtocol.CMD_HANDSHAKE -> t.emitFrame(PbProtocol.CMD_HANDSHAKE, byteArrayOf(0x01, 0x00, 0x10, 0x20, 0x30, 0x40))
+                PbProtocol.CMD_AUTH -> t.emitFrame(PbProtocol.CMD_AUTH, byteArrayOf(0x00, 0x00))
+            }
+        }
+        val listener = RecordingListener()
+        val session = ProtocolSession(transport, listener, probeDelayMs = 0L, ktkuptInitTimeoutMs = 50L)
+        try {
+            assertTrue(session.connect(genericDevice))
+            assertEquals(TransportMode.CH9347, session.transportMode())
+            assertEquals(ProtocolSession.State.AUTHED, session.state())
+            assertContentEquals(PbProtocol.buildKtkUptInit(), transport.sentPackets[0])
+            val second = transport.sentPackets[1]
+            assertEquals(0xF0, second[0].toInt() and 0xFF)
+            assertEquals(0x00, second[1].toInt() and 0xFF)
+            assertEquals(0x22, second[2].toInt() and 0xFF)
+            assertEquals(0x21, second[3].toInt() and 0xFF)
+            assertEquals(0x55, second[4].toInt() and 0xFF)
+            assertEquals(9, second[5].toInt() and 0xFF)
+        } finally {
+            session.dispose()
+        }
+    }
 }

@@ -16,6 +16,7 @@ import dev.bot.ineffa.voltear.shared.protocol.FaultQueryStatus
 import dev.bot.ineffa.voltear.shared.protocol.PbProtocol
 import dev.bot.ineffa.voltear.shared.protocol.ProtocolSession
 import dev.bot.ineffa.voltear.shared.protocol.QuerySnapshot
+import dev.bot.ineffa.voltear.shared.protocol.TransportMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -53,6 +54,7 @@ class SharedUiState(
     var historySelecting by mutableStateOf(false)
     var status by mutableStateOf("未发现设备")
     var connectionState by mutableStateOf(ProtocolSession.State.IDLE)
+    var transportMode by mutableStateOf<TransportMode?>(null)
     var devices by mutableStateOf(emptyList<MidiDeviceDescriptor>())
     var fixed by mutableStateOf<PbProtocol.FixedInfo?>(null)
     var dynamic by mutableStateOf<PbProtocol.DynamicInfo?>(null)
@@ -104,11 +106,17 @@ class SharedUiState(
             onMain {
                 if (attemptId != 0L && attemptId != activeAttemptId) return@onMain
                 connectionState = state
+                transportMode = when (state) {
+                    ProtocolSession.State.IDLE,
+                    ProtocolSession.State.CONNECTING -> null
+                    ProtocolSession.State.CONNECTED,
+                    ProtocolSession.State.AUTHED -> session.transportMode()
+                }
                 status = when (state) {
                     ProtocolSession.State.IDLE -> "未连接"
                     ProtocolSession.State.CONNECTING -> "连接中"
-                    ProtocolSession.State.CONNECTED -> "已连接，未认证"
-                    ProtocolSession.State.AUTHED -> "已认证"
+                    ProtocolSession.State.CONNECTED -> "已连接，未认证 · ${session.transportMode().label}"
+                    ProtocolSession.State.AUTHED -> "已认证 · ${session.transportMode().label}"
                 }
                 if (state == ProtocolSession.State.AUTHED) {
                     failCount = 0

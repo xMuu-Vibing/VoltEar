@@ -393,8 +393,21 @@ class PbProtocolTest {
 
         assertNull(PbProtocol.findPreferredDevice(emptyList()))
         assertNull(PbProtocol.findPreferredDevice(listOf(virtual, virtualCh9347)))
-        assertEquals(ch9347, PbProtocol.findPreferredDevice(listOf(virtual, other, ch9347)))
+        val ktkupt = MidiDeviceDescriptor(id = "k", name = "CUKTECH PB", manufacturer = "Zimi")
+        assertEquals(ch9347, PbProtocol.findPreferredDevice(listOf(virtual, other, ktkupt, ch9347)))
+        assertEquals(ktkupt, PbProtocol.findPreferredDevice(listOf(virtual, other, ktkupt)))
         assertEquals(other, PbProtocol.findPreferredDevice(listOf(virtual, other)))
+        assertEquals(TransportMode.CH9347, PbProtocol.detectTransportMode(ch9347))
+        assertEquals(
+            TransportMode.CH9347,
+            PbProtocol.detectTransportMode(MidiDeviceDescriptor(id = "c2", name = "usb ch9347 port")),
+        )
+        assertEquals(TransportMode.KTKUPT, PbProtocol.detectTransportMode(ktkupt))
+        assertEquals(
+            TransportMode.KTKUPT,
+            PbProtocol.detectTransportMode(MidiDeviceDescriptor(id = "k2", name = "KTKUPT MIDI")),
+        )
+        assertEquals(TransportMode.KTKUPT, PbProtocol.detectTransportMode(other))
         assertEquals(19, PbProtocol.SUPPORTED_PRODUCT_IDS.size)
         assertTrue(0x2121 in PbProtocol.SUPPORTED_PRODUCT_IDS)
         assertTrue(0x214A in PbProtocol.SUPPORTED_PRODUCT_IDS)
@@ -407,5 +420,75 @@ class PbProtocolTest {
         assertEquals("LPB260SE", PbProtocol.modelName(0x2170))
         assertEquals("BP01S", PbProtocol.modelName(0x2131))
         assertEquals("LRPB100N", PbProtocol.modelName(0x2171))
+    }
+
+    @Test
+    fun ktkuptSysexRoundTripChunkingAndExactBitPacking() {
+        assertContentEquals(
+            byteArrayOf(0xF0.toByte(), 0x00, 0x22, 0x21, 0x00, 0x00, 0xF7.toByte()),
+            PbProtocol.buildKtkUptInit(),
+        )
+        assertContentEquals(
+            byteArrayOf(0xF0.toByte(), 0x00, 0x22, 0x21, 0x02, 0x11, 0x10, 0x25, 0x5A, 0xF7.toByte()),
+            PbProtocol.wrapKtkUptSysex(byteArrayOf(0xA5.toByte(), 0x5A)),
+        )
+        assertContentEquals(
+            byteArrayOf(
+                0xF0.toByte(), 0x00, 0x22, 0x21, 0x03, 0x11,
+                0x04, 0x00, 0x7F, 0x10, 0x2A, 0x00, 0xF7.toByte(),
+            ),
+            PbProtocol.wrapKtkUptSysex(byteArrayOf(0x00, 0xFF.toByte(), 0xAA.toByte())),
+        )
+
+        val samples = listOf(
+            ByteArray(0),
+            byteArrayOf(0xA5.toByte()),
+            byteArrayOf(0xA5.toByte(), 0x5A, 0xAA.toByte(), 0xFF.toByte(), 0x00),
+            ByteArray(256) { it.toByte() },
+            ByteArray(512) { (it * 7 + 3).toByte() },
+        )
+        for (sample in samples) {
+            val chunks = PbProtocol.wrapKtkUptSysexChunks(sample)
+            val stream = chunks.fold(ByteArray(0)) { acc, chunk -> acc + chunk }
+
+            val wholeUnwrapper = PbProtocol.VendorSysexUnwrapper(TransportMode.KTKUPT)
+            val wholePlain = mutableListOf<ByteArray>()
+            wholeUnwrapper.feed(stream, 0, stream.size, wholePlain)
+            assertContentEquals(sample, wholePlain.fold(ByteArray(0)) { acc, c -> acc + c })
+
+            val byteUnwrapper = PbProtocol.VendorSysexUnwrapper(TransportMode.KTKUPT)
+            val bytePlain = mutableListOf<ByteArray>()
+            for (i in stream.indices) {
+                byteUnwrapper.feed(stream, i, 1, bytePlain)
+            }
+            assertContentEquals(sample, bytePlain.fold(ByteArray(0)) { acc, c -> acc + c })
+        }
+
+        assertFailsWith<IllegalArgumentException> {
+            PbProtocol.wrapKtkUptSysexChunks(ByteArray(513))
+        }
+
+        // Control frame (cmd == 0x00) separated into ctrls; data frames (cmd != 0x00) emitted to plain.
+        val initAck = PbProtocol.buildKtkUptInit()
+        val initAckWithPayload = PbProtocol.wrapKtkUptSysex(byteArrayOf(0x01, 0x82.toByte()), cmd = PbProtocol.KTKUPT_CMD_INIT)
+        val dataFrame = PbProtocol.buildFrame(PbProtocol.CMD_DYNAMIC_INFO, byteArrayOf(0x09, 0xAB.toByte()))
+        val wrappedData = PbProtocol.wrapKtkUptSysex(dataFrame, cmd = PbProtocol.KTKUPT_CMD_DATA)
+        val customCmdData = PbProtocol.wrapKtkUptSysex(byteArrayOf(0x12, 0x34), cmd = 0x22)
+        val mixed = initAck + initAckWithPayload + wrappedData + customCmdData
+
+        val unwrapper = PbProtocol.VendorSysexUnwrapper(TransportMode.KTKUPT)
+        val plain = mutableListOf<ByteArray>()
+        val ctrls = mutableListOf<PbProtocol.VendorSysexUnwrapper.Ctrl>()
+        unwrapper.feed(mixed, 0, mixed.size, plain, ctrls)
+
+        assertEquals(2, ctrls.size)
+        assertEquals(PbProtocol.KTKUPT_CMD_INIT, ctrls[0].type)
+        assertEquals(0, ctrls[0].payload.size)
+        assertEquals(PbProtocol.KTKUPT_CMD_INIT, ctrls[1].type)
+        assertContentEquals(byteArrayOf(0x01, 0x82.toByte()), ctrls[1].payload)
+        assertContentEquals(
+            dataFrame + byteArrayOf(0x12, 0x34),
+            plain.fold(ByteArray(0)) { acc, c -> acc + c },
+        )
     }
 }
