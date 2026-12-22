@@ -19,12 +19,14 @@ class AndroidMidiTransport(context: Context) : MidiTransport {
         requireNotNull(context.getSystemService(Context.MIDI_SERVICE) as? MidiManager) {
             "Android MIDI service is unavailable"
         }
+    private val lock = Any()
     private val thread = HandlerThread("voltear-midi").also { it.start() }
     private val handler = Handler(thread.looper)
 
     private var device: MidiDevice? = null
     private var inputPort: MidiInputPort? = null
     private var outputPort: MidiOutputPort? = null
+    private var disposed = false
 
     override suspend fun listDevices(): List<MidiDeviceDescriptor> =
         midiManager.devices
@@ -32,6 +34,9 @@ class AndroidMidiTransport(context: Context) : MidiTransport {
             .map { it.toDescriptor() }
 
     override suspend fun open(device: MidiDeviceDescriptor, receiver: MidiMessageReceiver) {
+        synchronized(lock) {
+            check(!disposed) { "MIDI transport has been disposed" }
+        }
         close()
 
         val info = midiManager.devices.firstOrNull { it.id.toString() == device.id }
@@ -49,41 +54,91 @@ class AndroidMidiTransport(context: Context) : MidiTransport {
             }, handler)
         }
 
+        if (synchronized(lock) { disposed }) {
+            runCatching { opened.close() }
+            error("MIDI transport has been disposed")
+        }
+
         val input = opened.openInputPort(0)
             ?: run {
-                opened.close()
+                runCatching { opened.close() }
                 error("MIDI device has no input port")
             }
         val output = opened.openOutputPort(0)
             ?: run {
-                input.close()
-                opened.close()
+                runCatching { input.close() }
+                runCatching { opened.close() }
                 error("MIDI device has no output port")
             }
 
-        output.connect(object : MidiReceiver() {
-            override fun onSend(msg: ByteArray, offset: Int, count: Int, timestamp: Long) {
-                receiver.onMessage(msg.copyOfRange(offset, offset + count))
-            }
-        })
+        try {
+            output.connect(object : MidiReceiver() {
+                override fun onSend(msg: ByteArray, offset: Int, count: Int, timestamp: Long) {
+                    if (count > 0) {
+                        receiver.onMessage(msg.copyOfRange(offset, offset + count))
+                    }
+                }
+            })
+        } catch (e: Throwable) {
+            runCatching { output.close() }
+            runCatching { input.close() }
+            runCatching { opened.close() }
+            throw e
+        }
 
-        this.device = opened
-        this.inputPort = input
-        this.outputPort = output
+        synchronized(lock) {
+            if (disposed) {
+                runCatching { output.close() }
+                runCatching { input.close() }
+                runCatching { opened.close() }
+                error("MIDI transport has been disposed")
+            }
+            this.device = opened
+            this.inputPort = input
+            this.outputPort = output
+        }
     }
 
     override suspend fun send(data: ByteArray) {
-        val port = inputPort ?: error("MIDI device is not open")
+        if (data.isEmpty()) return
+        val port = synchronized(lock) {
+            check(!disposed) { "MIDI transport has been disposed" }
+            inputPort
+        } ?: error("MIDI device is not open")
         port.send(data, 0, data.size)
     }
 
     override suspend fun close() {
-        outputPort?.close()
-        inputPort?.close()
-        device?.close()
-        outputPort = null
-        inputPort = null
-        device = null
+        closePorts()
+    }
+
+    override fun dispose() {
+        val shouldQuit: Boolean
+        synchronized(lock) {
+            shouldQuit = !disposed
+            disposed = true
+        }
+        closePorts()
+        if (shouldQuit) {
+            runCatching { thread.quitSafely() }
+        }
+    }
+
+    private fun closePorts() {
+        val out: MidiOutputPort?
+        val inp: MidiInputPort?
+        val dev: MidiDevice?
+        synchronized(lock) {
+            out = outputPort
+            inp = inputPort
+            dev = device
+            outputPort = null
+            inputPort = null
+            device = null
+        }
+        runCatching { out?.close() }
+        runCatching { inp?.close() }
+        runCatching { dev?.close() }
     }
 
     private fun MidiDeviceInfo.toDescriptor(): MidiDeviceDescriptor = MidiDeviceDescriptor(
