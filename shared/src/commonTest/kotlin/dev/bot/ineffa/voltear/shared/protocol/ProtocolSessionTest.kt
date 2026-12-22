@@ -70,6 +70,31 @@ class ProtocolSessionTest {
             emitRaw(PbProtocol.wrapVendorSysex(PbProtocol.buildFrame(cmd, data)))
         }
 
+        fun emitCorruptedCrcFrame(cmd: Int, data: ByteArray?) {
+            val dlen = data?.size ?: 0
+            val body = ByteArray(3 + dlen)
+            body[0] = PbProtocol.ADDR.toByte()
+            body[1] = cmd.toByte()
+            body[2] = dlen.toByte()
+            if (dlen > 0 && data != null) data.copyInto(body, destinationOffset = 3, endIndex = dlen)
+            val badCrc = PbProtocol.crc16ccitt(body, 0, body.size, 0) xor 0xFFFF
+            val content = ByteArray(body.size + 2)
+            body.copyInto(content)
+            content[body.size] = (badCrc and 0xFF).toByte()
+            content[body.size + 1] = ((badCrc shr 8) and 0xFF).toByte()
+            val out = mutableListOf<Byte>()
+            out.add(PbProtocol.HEAD.toByte())
+            for (b in content) {
+                val v = b.toInt() and 0xFF
+                if (v == PbProtocol.HEAD || v == PbProtocol.TAIL || v == PbProtocol.ESC) {
+                    out.add(PbProtocol.ESC.toByte())
+                }
+                out.add(b)
+            }
+            out.add(PbProtocol.TAIL.toByte())
+            emitRaw(PbProtocol.wrapVendorSysex(out.toByteArray()))
+        }
+
         fun emitFrameByteByByte(cmd: Int, data: ByteArray?) {
             val wrapped = PbProtocol.wrapVendorSysex(PbProtocol.buildFrame(cmd, data))
             for (b in wrapped) {
@@ -86,6 +111,7 @@ class ProtocolSessionTest {
         val dynamicInfos = mutableListOf<PbProtocol.DynamicInfo>()
         val codes = mutableListOf<Pair<Int, String>>()
         val faultEvents = mutableListOf<Pair<List<PbProtocol.FaultRecord>, FaultQueryStatus>>()
+        val completedSnapshots = mutableListOf<QuerySnapshot>()
         var queryStartedCount = 0
         var queryCompletedCount = 0
 
@@ -113,7 +139,8 @@ class ProtocolSessionTest {
             queryStartedCount++
         }
 
-        override fun onQueryCompleted() {
+        override fun onQueryCompleted(snapshot: QuerySnapshot) {
+            completedSnapshots.add(snapshot)
             queryCompletedCount++
         }
 
@@ -451,6 +478,16 @@ class ProtocolSessionTest {
             assertTrue((PbProtocol.CMD_BATTERY_CODE to "ATLD12345") in listener.codes)
             assertEquals(1, listener.queryStartedCount)
             assertEquals(1, listener.queryCompletedCount)
+            val snap = listener.completedSnapshots.single()
+            assertEquals(0x2121, snap.fixed?.productId)
+            assertEquals(75, snap.dynamic?.soc)
+            assertEquals(listOf(3000), snap.cellsMv)
+            assertEquals("PROD1234", snap.productionCode)
+            assertEquals(listOf("ATLD12345"), snap.batteryCodes)
+            assertEquals(PbProtocol.formatTime(10L), snap.deviceTime)
+            assertEquals(PbProtocol.formatTime(20L), snap.productionTime)
+            assertTrue(snap.faultRecords.isEmpty())
+            assertEquals(FaultQueryStatus.OK, snap.faultQueryStatus)
 
             // Idempotent dispose calls transport.dispose() once.
             session.dispose()
@@ -475,6 +512,122 @@ class ProtocolSessionTest {
             assertEquals(1, listener.queryCompletedCount)
         } finally {
             session.dispose()
+        }
+    }
+
+    @Test
+    fun compatStrictCriticalRejectsBadHandshakeAuthAndFaultResetButAllowsReadOnly() = runTest {
+        // Bad CRC on 0x60 handshake must be rejected in default COMPAT_STRICT_CRITICAL mode.
+        val badHandshakeTransport = FakeMidiTransport { t, packet ->
+            val frame = t.decodeFrame(packet) ?: return@FakeMidiTransport
+            if (frame.cmd == PbProtocol.CMD_HANDSHAKE) {
+                t.emitCorruptedCrcFrame(PbProtocol.CMD_HANDSHAKE, byteArrayOf(0x01, 0x00, 0x10, 0x20, 0x30, 0x40))
+            }
+        }
+        val badHandshakeListener = RecordingListener()
+        val badHandshakeSession = ProtocolSession(badHandshakeTransport, badHandshakeListener, probeDelayMs = 0L)
+        try {
+            assertFalse(badHandshakeSession.connect(testDevice))
+            assertEquals(ProtocolSession.State.IDLE, badHandshakeSession.state())
+            assertTrue(badHandshakeListener.logs.any { it.contains("已丢弃命令 0x60") })
+        } finally {
+            badHandshakeSession.dispose()
+        }
+
+        // Bad CRC on 0x61 auth must be rejected.
+        val badAuthTransport = FakeMidiTransport { t, packet ->
+            val frame = t.decodeFrame(packet) ?: return@FakeMidiTransport
+            when (frame.cmd) {
+                PbProtocol.CMD_HANDSHAKE -> t.emitFrame(PbProtocol.CMD_HANDSHAKE, byteArrayOf(0x01, 0x00, 0x10, 0x20, 0x30, 0x40))
+                PbProtocol.CMD_AUTH -> t.emitCorruptedCrcFrame(PbProtocol.CMD_AUTH, byteArrayOf(0x00, 0x00))
+            }
+        }
+        val badAuthListener = RecordingListener()
+        val badAuthSession = ProtocolSession(badAuthTransport, badAuthListener, probeDelayMs = 0L)
+        try {
+            assertFalse(badAuthSession.connect(testDevice))
+            assertEquals(ProtocolSession.State.IDLE, badAuthSession.state())
+            assertTrue(badAuthListener.logs.any { it.contains("已丢弃命令 0x61") })
+        } finally {
+            badAuthSession.dispose()
+        }
+
+        // Bad CRC on 0x51 read-only query is allowed with warning; bad CRC on 0x57 fault reset is rejected.
+        var faultResetSent = 0
+        val mixedTransport = FakeMidiTransport(
+            onSend = standardAutoResponder { t, frame ->
+                when (frame.cmd) {
+                    PbProtocol.CMD_DYNAMIC_INFO -> t.emitCorruptedCrcFrame(PbProtocol.CMD_DYNAMIC_INFO, dynamicPayload(faultCount = 2))
+                    PbProtocol.CMD_CELL_VOLTAGES -> t.emitFrame(PbProtocol.CMD_CELL_VOLTAGES, byteArrayOf(0xB8.toByte(), 0x0B))
+                    PbProtocol.CMD_FAULT_RESET -> {
+                        faultResetSent++
+                        t.emitCorruptedCrcFrame(PbProtocol.CMD_FAULT_RESET, byteArrayOf(0x01))
+                    }
+                    PbProtocol.CMD_FAULT_RECORD -> t.emitFrame(PbProtocol.CMD_FAULT_RECORD, ByteArray(0))
+                }
+            },
+        )
+        val mixedListener = RecordingListener()
+        val mixedSession = ProtocolSession(mixedTransport, mixedListener, probeDelayMs = 0L)
+        try {
+            assertTrue(mixedSession.connect(testDevice))
+            assertTrue(mixedSession.queryLive())
+            assertEquals(1, mixedListener.dynamicInfos.size)
+            assertEquals(1, faultResetSent)
+            assertTrue(mixedListener.logs.any { it.contains("兼容模式放行命令 0x51") })
+            assertTrue(mixedListener.logs.any { it.contains("已丢弃命令 0x57") })
+            assertEquals(FaultQueryStatus.UNKNOWN, mixedListener.faultEvents.last().second)
+        } finally {
+            mixedSession.dispose()
+        }
+    }
+
+    @Test
+    fun strictPolicyDropsBadReadOnlyFrameAndCompatAllowAllAcceptsBadHandshake() = runTest {
+        val strictTransport = FakeMidiTransport(
+            onSend = standardAutoResponder { t, frame ->
+                when (frame.cmd) {
+                    PbProtocol.CMD_DYNAMIC_INFO -> t.emitCorruptedCrcFrame(PbProtocol.CMD_DYNAMIC_INFO, dynamicPayload(faultCount = 0))
+                    PbProtocol.CMD_CELL_VOLTAGES -> t.emitFrame(PbProtocol.CMD_CELL_VOLTAGES, byteArrayOf(0xB8.toByte(), 0x0B))
+                }
+            },
+        )
+        val strictListener = RecordingListener()
+        val strictSession = ProtocolSession(
+            strictTransport,
+            strictListener,
+            probeDelayMs = 0L,
+            crcPolicy = CrcPolicy.STRICT,
+        )
+        try {
+            assertTrue(strictSession.connect(testDevice))
+            assertTrue(strictSession.queryLive())
+            assertTrue(strictListener.dynamicInfos.isEmpty())
+            assertTrue(strictListener.logs.any { it.contains("已丢弃命令 0x51") })
+        } finally {
+            strictSession.dispose()
+        }
+
+        val compatTransport = FakeMidiTransport { t, packet ->
+            val frame = t.decodeFrame(packet) ?: return@FakeMidiTransport
+            when (frame.cmd) {
+                PbProtocol.CMD_HANDSHAKE -> t.emitCorruptedCrcFrame(PbProtocol.CMD_HANDSHAKE, byteArrayOf(0x01, 0x00, 0x10, 0x20, 0x30, 0x40))
+                PbProtocol.CMD_AUTH -> t.emitFrame(PbProtocol.CMD_AUTH, byteArrayOf(0x00, 0x00))
+            }
+        }
+        val compatListener = RecordingListener()
+        val compatSession = ProtocolSession(
+            compatTransport,
+            compatListener,
+            probeDelayMs = 0L,
+            crcPolicy = CrcPolicy.COMPAT_ALLOW_ALL,
+        )
+        try {
+            assertTrue(compatSession.connect(testDevice))
+            assertEquals(ProtocolSession.State.AUTHED, compatSession.state())
+            assertTrue(compatListener.logs.any { it.contains("兼容模式放行命令 0x60") })
+        } finally {
+            compatSession.dispose()
         }
     }
 }

@@ -15,7 +15,9 @@ import dev.bot.ineffa.voltear.shared.formatClockTime
 import dev.bot.ineffa.voltear.shared.protocol.FaultQueryStatus
 import dev.bot.ineffa.voltear.shared.protocol.PbProtocol
 import dev.bot.ineffa.voltear.shared.protocol.ProtocolSession
+import dev.bot.ineffa.voltear.shared.protocol.QuerySnapshot
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,6 +30,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.concurrent.Volatile
 import kotlin.time.Clock
 
 enum class RootPage { DEVICE, HISTORY, DEBUG, ABOUT }
@@ -42,6 +45,7 @@ data class LogEntry(
 class SharedUiState(
     private val transport: MidiTransport,
     private val platform: PlatformServices = NoOpPlatformServices,
+    mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
 ) {
     var rootPage by mutableStateOf(RootPage.DEVICE)
     var detailPage by mutableStateOf<DetailPage?>(null)
@@ -64,10 +68,11 @@ class SharedUiState(
     var isBusy by mutableStateOf(false)
     var appActive by mutableStateOf(true)
     var exportMessage by mutableStateOf("")
+    var storageError by mutableStateOf("")
     val logs = mutableStateListOf<LogEntry>()
     val snapshots = mutableStateListOf<ConnectionSnapshot>()
 
-    private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val uiScope = CoroutineScope(SupervisorJob() + mainDispatcher)
     private val repository = SnapshotRepository(platform)
     private val operationMutex = Mutex()
     private val scanWake = Channel<Unit>(Channel.CONFLATED)
@@ -82,7 +87,12 @@ class SharedUiState(
     private var blockedUntil = 0L
     private var pollPausedUntil = 0L
     private var failCount = 0
-    private var closedForCurrentAttempt = false
+    internal val currentFailCount: Int get() = failCount
+    internal val currentBlockedUntil: Long get() = blockedUntil
+    @Volatile
+    private var activeAttemptId = 0L
+    private var backoffAttemptId = 0L
+    private var closedReasonAttemptId = 0L
     private var connId = 0L
     private var connStart = 0L
     private var lastConnId = 0L
@@ -90,7 +100,9 @@ class SharedUiState(
 
     val session: ProtocolSession = ProtocolSession(transport, object : ProtocolSession.Listener {
         override fun onState(state: ProtocolSession.State) {
+            val attemptId = activeAttemptId
             onMain {
+                if (attemptId != 0L && attemptId != activeAttemptId) return@onMain
                 connectionState = state
                 status = when (state) {
                     ProtocolSession.State.IDLE -> "未连接"
@@ -140,14 +152,24 @@ class SharedUiState(
             }
         }
 
-        override fun onQueryCompleted() {
+        override fun onQueryCompleted(snapshot: QuerySnapshot) {
+            val attemptId = activeAttemptId
             onMain {
+                if (attemptId != 0L && attemptId != activeAttemptId) return@onMain
                 cancelRefreshTimeout()
                 isRefreshing = false
-                val snapshot = buildSnapshot() ?: return@onMain
+                val connectionSnapshot = buildSnapshot(snapshot) ?: return@onMain
                 uiScope.launch {
-                    val updated = repository.save(snapshot)
-                    applySnapshots(updated)
+                    repository.save(connectionSnapshot)
+                        .onSuccess { updated ->
+                            storageError = ""
+                            applySnapshots(updated)
+                        }
+                        .onFailure { error ->
+                            val msg = "保存快照失败：${error.message ?: error::class.simpleName}"
+                            storageError = msg
+                            appendLog(msg)
+                        }
                 }
             }
         }
@@ -198,15 +220,9 @@ class SharedUiState(
         }
 
         override fun onClosed(reason: String) {
+            val attemptId = activeAttemptId
             onMain {
-                if (reason.isNotEmpty()) {
-                    status = reason
-                    appendLog(reason)
-                }
-                cancelRefreshTimeout()
-                isRefreshing = false
-                closedForCurrentAttempt = true
-                scheduleBackoff()
+                handleAttemptClosed(attemptId, reason)
             }
         }
     })
@@ -256,11 +272,15 @@ class SharedUiState(
         if (started || disposed) return
         started = true
         uiScope.launch {
-            val loaded = repository.load()
-            applySnapshots(loaded)
+            loadSnapshots()
         }
         scanJob = uiScope.launch { scanLoop() }
         liveRefreshJob = uiScope.launch { pollLoop() }
+    }
+
+    internal suspend fun loadSnapshots() {
+        val loaded = repository.load()
+        applySnapshots(loaded)
     }
 
     fun setActive(active: Boolean) {
@@ -288,15 +308,22 @@ class SharedUiState(
                 blockedUntil = 0L
                 failCount = 0
                 if (session.state() == ProtocolSession.State.AUTHED) {
+                    val attemptId = activeAttemptId
                     isRefreshing = true
                     pollPausedUntil = nowMs() + POLL_PAUSE_ON_REFRESH_MS
                     startRefreshTimeout()
                     try {
                         session.queryBasic()
+                        if (session.state() == ProtocolSession.State.IDLE) {
+                            handleAttemptClosed(attemptId, "")
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
                         appendLog("刷新失败: ${e.message ?: e::class.simpleName}")
+                        if (session.state() == ProtocolSession.State.IDLE) {
+                            handleAttemptClosed(attemptId, "")
+                        }
                     }
                 } else {
                     isRefreshing = true
@@ -332,27 +359,58 @@ class SharedUiState(
         }
     }
 
-    fun deleteSnapshot(connectionId: Long) {
+    fun clearStorageError() {
+        storageError = ""
+    }
+
+    fun deleteSnapshot(connectionId: Long, onDeleted: (() -> Unit)? = null) {
         if (disposed) return
         uiScope.launch {
-            val updated = repository.delete(connectionId)
-            applySnapshots(updated)
+            repository.delete(connectionId)
+                .onSuccess { updated ->
+                    storageError = ""
+                    applySnapshots(updated)
+                    onDeleted?.invoke()
+                }
+                .onFailure { error ->
+                    val msg = "删除快照失败：${error.message ?: error::class.simpleName}"
+                    storageError = msg
+                    appendLog(msg)
+                }
         }
     }
 
-    fun deleteSnapshots(ids: Set<Long>) {
+    fun deleteSnapshots(ids: Set<Long>, onDeleted: (() -> Unit)? = null) {
         if (disposed || ids.isEmpty()) return
         uiScope.launch {
-            val updated = repository.deleteMany(ids)
-            applySnapshots(updated)
+            repository.deleteMany(ids)
+                .onSuccess { updated ->
+                    storageError = ""
+                    applySnapshots(updated)
+                    onDeleted?.invoke()
+                }
+                .onFailure { error ->
+                    val msg = "批量删除失败：${error.message ?: error::class.simpleName}"
+                    storageError = msg
+                    appendLog(msg)
+                }
         }
     }
 
-    fun clearSnapshots() {
+    fun clearSnapshots(onCleared: (() -> Unit)? = null) {
         if (disposed) return
         uiScope.launch {
-            val updated = repository.clear()
-            applySnapshots(updated)
+            repository.clear()
+                .onSuccess { updated ->
+                    storageError = ""
+                    applySnapshots(updated)
+                    onCleared?.invoke()
+                }
+                .onFailure { error ->
+                    val msg = "清空历史失败：${error.message ?: error::class.simpleName}"
+                    storageError = msg
+                    appendLog(msg)
+                }
         }
     }
 
@@ -472,19 +530,22 @@ class SharedUiState(
                 !operationMutex.isLocked &&
                 nowMs() >= pollPausedUntil
             ) {
+                val attemptId = activeAttemptId
                 pollInFlight = true
-                closedForCurrentAttempt = false
                 try {
                     session.queryLive()
+                    if (session.state() == ProtocolSession.State.IDLE) {
+                        handleAttemptClosed(attemptId, "")
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
                     appendLog("实时轮询异常: ${e.message ?: e::class.simpleName}")
-                    val wasOpen = session.state() != ProtocolSession.State.IDLE
-                    runCatching { session.close("通信异常，已断开") }
-                    if (!wasOpen && !closedForCurrentAttempt) {
-                        scheduleBackoff()
+                    try {
+                        session.close("通信异常，已断开")
+                    } catch (_: Throwable) {
                     }
+                    handleAttemptClosed(attemptId, "通信异常，已断开")
                 } finally {
                     pollInFlight = false
                 }
@@ -515,29 +576,30 @@ class SharedUiState(
         connId = id
         connStart = id
         pollPausedUntil = 0L
-        closedForCurrentAttempt = false
+        val attemptId = ++activeAttemptId
         status = "正在连接 ${describeDevice(device)}"
         try {
             val ok = session.connect(device)
             if (!ok) {
                 appendLog("连接失败: ${describeDevice(device)}")
-                if (!closedForCurrentAttempt && blockedUntil <= nowMs()) {
-                    scheduleBackoff()
-                }
+                handleAttemptClosed(attemptId, "")
                 return
             }
             failCount = 0
             blockedUntil = 0L
             session.queryBasic()
+            if (session.state() == ProtocolSession.State.IDLE) {
+                handleAttemptClosed(attemptId, "")
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             appendLog("连接异常: ${e.message ?: e::class.simpleName}")
-            val wasOpen = session.state() != ProtocolSession.State.IDLE
-            runCatching { session.close("连接异常，已断开") }
-            if (!wasOpen && !closedForCurrentAttempt) {
-                scheduleBackoff()
+            try {
+                session.close("连接异常，已断开")
+            } catch (_: Throwable) {
             }
+            handleAttemptClosed(attemptId, "连接异常，已断开")
         }
     }
 
@@ -554,19 +616,10 @@ class SharedUiState(
         faultQueryStatus = FaultQueryStatus.UNQUERIED
     }
 
-    private fun buildSnapshot(): ConnectionSnapshot? {
-        val f = fixed
-        val d = dynamic
-        if (f == null &&
-            d == null &&
-            cells.isEmpty() &&
-            batteryCodes.isEmpty() &&
-            productionCode.isEmpty() &&
-            productionCodeRaw.isEmpty() &&
-            faultRecords.isEmpty()
-        ) {
-            return null
-        }
+    private fun buildSnapshot(query: QuerySnapshot): ConnectionSnapshot? {
+        if (!query.hasData()) return null
+        val f = query.fixed
+        val d = query.dynamic
         val cid = if (connId != 0L) connId else allocateConnId().also {
             connId = it
             connStart = it
@@ -580,9 +633,9 @@ class SharedUiState(
             appVersion = f?.appText() ?: "",
             hwVersion = f?.hwText() ?: "",
             bootVersion = f?.bootText() ?: "",
-            productionCode = productionCode.ifEmpty { productionCodeRaw },
-            deviceTime = deviceTime,
-            productionTime = productionTime,
+            productionCode = query.productionCode.ifEmpty { query.productionCodeRaw },
+            deviceTime = query.deviceTime,
+            productionTime = query.productionTime,
             remainingCapacity = d?.remainingCapacity ?: 0,
             fullChargeCapacity = d?.fullChargeCapacity ?: 0,
             lastFaultCode = d?.lastFaultCode ?: 0,
@@ -598,13 +651,13 @@ class SharedUiState(
             mosMaxTemp = d?.mosMaxTemp ?: 0,
             cycleCount = d?.cycleCount ?: 0,
             faultCount = d?.faultCount ?: 0,
-            cellsMv = cells.toList(),
-            batteryCodes = batteryCodes.toList(),
-            batteryParsed = batteryCodes.map { code ->
+            cellsMv = query.cellsMv,
+            batteryCodes = query.batteryCodes,
+            batteryParsed = query.batteryCodes.map { code ->
                 val info = PbProtocol.parseBatteryCode(code)
                 "${info.manufacturer} / ${info.model} / ${info.productionDate}"
             },
-            faultLines = faultRecords.map { "${it.timeText} ${it.name} ${it.detail}" },
+            faultLines = query.faultRecords.map { "${it.timeText} ${it.name} ${it.detail}" },
         )
     }
 
@@ -629,6 +682,21 @@ class SharedUiState(
     private fun cancelRefreshTimeout() {
         refreshTimeoutJob?.cancel()
         refreshTimeoutJob = null
+    }
+
+    private fun handleAttemptClosed(attemptId: Long, reason: String) {
+        if (attemptId == 0L || attemptId != activeAttemptId) return
+        if (reason.isNotEmpty() && closedReasonAttemptId != attemptId) {
+            closedReasonAttemptId = attemptId
+            status = reason
+            appendLog(reason)
+        }
+        cancelRefreshTimeout()
+        isRefreshing = false
+        if (backoffAttemptId != attemptId) {
+            backoffAttemptId = attemptId
+            scheduleBackoff()
+        }
     }
 
     private fun scheduleBackoff() {

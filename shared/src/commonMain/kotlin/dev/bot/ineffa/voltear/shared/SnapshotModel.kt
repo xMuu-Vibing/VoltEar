@@ -1,5 +1,6 @@
 package dev.bot.ineffa.voltear.shared
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.TimeZone
@@ -389,53 +390,66 @@ class SnapshotRepository(
         cached
     }
 
-    suspend fun save(snapshot: ConnectionSnapshot): List<ConnectionSnapshot> = mutex.withLock {
+    suspend fun save(snapshot: ConnectionSnapshot): Result<List<ConnectionSnapshot>> = mutex.withLock {
         val limit = maxItems.coerceAtLeast(0)
-        val idx = items.indexOfFirst { it.connectionId == snapshot.connectionId }
+        val candidate = ArrayList(items)
+        val idx = candidate.indexOfFirst { it.connectionId == snapshot.connectionId }
         if (idx >= 0) {
-            items[idx] = snapshot
+            candidate[idx] = snapshot
         } else if (limit > 0) {
-            items.add(0, snapshot)
-            while (items.size > limit) items.removeAt(items.lastIndex)
+            candidate.add(0, snapshot)
+            while (candidate.size > limit) candidate.removeAt(candidate.lastIndex)
         }
-        cached = items.toList()
-        persistLocked()
-        cached
+        persistLocked(candidate)
     }
 
-    suspend fun delete(connectionId: Long): List<ConnectionSnapshot> = mutex.withLock {
+    suspend fun delete(connectionId: Long): Result<List<ConnectionSnapshot>> = mutex.withLock {
         val idx = items.indexOfFirst { it.connectionId == connectionId }
-        if (idx < 0) return@withLock cached
-        items.removeAt(idx)
-        cached = items.toList()
-        persistLocked()
-        cached
+        if (idx < 0) return@withLock Result.success(cached)
+        val candidate = ArrayList(items)
+        candidate.removeAt(idx)
+        persistLocked(candidate)
     }
 
-    suspend fun deleteMany(ids: Set<Long>): List<ConnectionSnapshot> = mutex.withLock {
-        if (ids.isEmpty()) return@withLock cached
-        val before = items.size
-        items.removeAll { it.connectionId in ids }
-        if (items.size != before) {
-            cached = items.toList()
-            persistLocked()
-        }
-        cached
+    suspend fun deleteMany(ids: Set<Long>): Result<List<ConnectionSnapshot>> = mutex.withLock {
+        if (ids.isEmpty()) return@withLock Result.success(cached)
+        val candidate = ArrayList(items)
+        val before = candidate.size
+        candidate.removeAll { it.connectionId in ids }
+        if (candidate.size == before) return@withLock Result.success(cached)
+        persistLocked(candidate)
     }
 
-    suspend fun clear(): List<ConnectionSnapshot> = mutex.withLock {
-        items.clear()
-        cached = emptyList()
-        persistLocked()
-        cached
+    suspend fun clear(): Result<List<ConnectionSnapshot>> = mutex.withLock {
+        persistLocked(emptyList())
     }
 
     fun current(): List<ConnectionSnapshot> = cached
 
-    private suspend fun persistLocked() {
-        runCatching {
-            platform.saveSnapshotsJson(SnapshotCodec.encodeList(items, pretty = false))
+    private suspend fun persistLocked(candidate: List<ConnectionSnapshot>): Result<List<ConnectionSnapshot>> {
+        val encoded = try {
+            SnapshotCodec.encodeList(candidate, pretty = false)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            return Result.failure(e)
         }
+        val writeResult = try {
+            platform.saveSnapshotsJson(encoded)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(e)
+        }
+        if (writeResult.isFailure) {
+            return Result.failure(
+                writeResult.exceptionOrNull() ?: IllegalStateException("快照持久化失败"),
+            )
+        }
+        items.clear()
+        items.addAll(candidate)
+        cached = items.toList()
+        return Result.success(cached)
     }
 }
 

@@ -29,11 +29,49 @@ enum class FaultQueryStatus {
     UNKNOWN,
 }
 
+/**
+ * CRC 校验失败帧处理策略：
+ * - [STRICT]：所有 CRC 失败帧一律丢弃，不更新状态、不唤醒等待者。
+ * - [COMPAT_STRICT_CRITICAL]：对齐官网兼容思路，只读查询帧记告警后放行，但握手/认证/写时间/故障复位等关键命令强制拒收坏帧。
+ * - [COMPAT_ALLOW_ALL]：完全对齐官网 check.js，所有命令 CRC 失败均仅告警不阻断。
+ */
+enum class CrcPolicy {
+    STRICT,
+    COMPAT_STRICT_CRITICAL,
+    COMPAT_ALLOW_ALL,
+}
+
+/** 一次完整全量查询（queryBasic）产出的原子快照，避免上层依赖多条分散回调拼装状态。 */
+data class QuerySnapshot(
+    val fixed: PbProtocol.FixedInfo? = null,
+    val dynamic: PbProtocol.DynamicInfo? = null,
+    val cellsMv: List<Int> = emptyList(),
+    val batteryCodes: List<String> = emptyList(),
+    val productionCode: String = "",
+    val productionCodeRaw: String = "",
+    val deviceTime: String = "",
+    val productionTime: String = "",
+    val faultRecords: List<PbProtocol.FaultRecord> = emptyList(),
+    val faultQueryStatus: FaultQueryStatus = FaultQueryStatus.UNQUERIED,
+) {
+    fun hasData(): Boolean =
+        fixed != null ||
+            dynamic != null ||
+            cellsMv.isNotEmpty() ||
+            batteryCodes.isNotEmpty() ||
+            productionCode.isNotEmpty() ||
+            productionCodeRaw.isNotEmpty() ||
+            deviceTime.isNotEmpty() ||
+            productionTime.isNotEmpty() ||
+            faultRecords.isNotEmpty()
+}
+
 /** Shared protocol state machine. Platform code only supplies raw MIDI bytes. */
 class ProtocolSession(
     private val transport: MidiTransport,
     private val listener: Listener,
     private val probeDelayMs: Long = 600L,
+    private val crcPolicy: CrcPolicy = CrcPolicy.COMPAT_STRICT_CRITICAL,
 ) {
     interface Listener {
         fun onState(state: State)
@@ -41,7 +79,7 @@ class ProtocolSession(
         fun onDynamic(info: PbProtocol.DynamicInfo) {}
         fun onCells(valuesMv: IntArray) {}
         fun onQueryStarted() {}
-        fun onQueryCompleted() {}
+        fun onQueryCompleted(snapshot: QuerySnapshot) {}
         fun onCode(command: Int, value: String) {}
         fun onTimestamp(command: Int, value: String) {}
         fun onFaultRecords(records: List<PbProtocol.FaultRecord>, status: FaultQueryStatus) {}
@@ -61,6 +99,10 @@ class ProtocolSession(
         val frame: PbProtocol.Frame,
         val fixedInfo: PbProtocol.FixedInfo? = null,
         val dynamicInfo: PbProtocol.DynamicInfo? = null,
+        val cellsMv: List<Int>? = null,
+        val codeText: String? = null,
+        val rawHex: String? = null,
+        val timestampText: String? = null,
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -202,26 +244,57 @@ class ProtocolSession(
     suspend fun queryBasic(): Boolean {
         if (currentState != State.AUTHED || !sessionOpen || isDisposed) return false
         listener.onQueryStarted()
+        var fixedInfo: PbProtocol.FixedInfo? = null
+        var dynamicInfo: PbProtocol.DynamicInfo? = null
+        var cellsMv: List<Int> = emptyList()
+        var productionCode = ""
+        var productionCodeRaw = ""
+        var batteryCodes: List<String> = emptyList()
+        var deviceTime = ""
+        var productionTime = ""
+        var faultRecords: List<PbProtocol.FaultRecord> = emptyList()
+        var faultQueryStatus = FaultQueryStatus.UNQUERIED
         return try {
             val fixed = request(PbProtocol.CMD_FIXED_INFO, null)
+            fixedInfo = fixed?.fixedInfo
             val dynamic = request(PbProtocol.CMD_DYNAMIC_INFO, null)
+            dynamicInfo = dynamic?.dynamicInfo
             val cells = request(PbProtocol.CMD_CELL_VOLTAGES, null)
-            request(PbProtocol.CMD_PRODUCTION_CODE, null)
-            val series = fixed?.fixedInfo?.cellSeries ?: cellSeriesCount
-            queryBatteryCodes(series)
+            cells?.cellsMv?.let { cellsMv = it }
+            val prod = request(PbProtocol.CMD_PRODUCTION_CODE, null)
+            prod?.codeText?.let { productionCode = it }
+            prod?.rawHex?.let { productionCodeRaw = it }
+            val series = fixedInfo?.cellSeries ?: cellSeriesCount
+            batteryCodes = queryBatteryCodes(series)
             writeDeviceTimestamp()
-            request(PbProtocol.CMD_DEVICE_TIMESTAMP, null)
-            request(PbProtocol.CMD_PRODUCTION_TIME, null)
-            val dynamicInfo = dynamic?.dynamicInfo
+            request(PbProtocol.CMD_DEVICE_TIMESTAMP, null)?.timestampText?.let { deviceTime = it }
+            request(PbProtocol.CMD_PRODUCTION_TIME, null)?.timestampText?.let { productionTime = it }
             if (dynamicInfo != null && dynamicInfo.faultCount == 0) {
                 lastFaultCount = 0
+                faultRecords = emptyList()
+                faultQueryStatus = FaultQueryStatus.OK
                 listener.onFaultRecords(emptyList(), FaultQueryStatus.OK)
             } else {
-                queryFaultRecords(dynamicInfo?.faultCount)
+                val (records, status) = queryFaultRecords(dynamicInfo?.faultCount)
+                faultRecords = records
+                faultQueryStatus = status
             }
             currentState == State.AUTHED && (fixed != null || dynamic != null || cells != null)
         } finally {
-            listener.onQueryCompleted()
+            listener.onQueryCompleted(
+                QuerySnapshot(
+                    fixed = fixedInfo,
+                    dynamic = dynamicInfo,
+                    cellsMv = cellsMv,
+                    batteryCodes = batteryCodes,
+                    productionCode = productionCode,
+                    productionCodeRaw = productionCodeRaw,
+                    deviceTime = deviceTime,
+                    productionTime = productionTime,
+                    faultRecords = faultRecords,
+                    faultQueryStatus = faultQueryStatus,
+                ),
+            )
         }
     }
 
@@ -403,9 +476,10 @@ class ProtocolSession(
         }
     }
 
-    private suspend fun queryBatteryCodes(series: Int) {
-        if (currentState != State.AUTHED || !sessionOpen || isDisposed) return
+    private suspend fun queryBatteryCodes(series: Int): List<String> {
+        if (currentState != State.AUTHED || !sessionOpen || isDisposed) return emptyList()
         val count = if (series > 0) series else 4
+        val collected = ArrayList<String>(count)
         for (index in 0 until count) {
             if (!sessionOpen || isDisposed) break
             val resp = request(PbProtocol.CMD_BATTERY_CODE, byteArrayOf(index.toByte()))
@@ -417,15 +491,21 @@ class ProtocolSession(
                 listener.onLog("电池编码 · 第 $index 条为空，读取结束")
                 break
             }
+            resp.codeText?.let { collected.add(it) }
         }
+        return collected
     }
 
-    private suspend fun queryFaultRecords(deviceFaultCount: Int?) {
-        if (currentState != State.AUTHED || !sessionOpen || isDisposed) return
+    private suspend fun queryFaultRecords(deviceFaultCount: Int?): Pair<List<PbProtocol.FaultRecord>, FaultQueryStatus> {
+        if (currentState != State.AUTHED || !sessionOpen || isDisposed) {
+            return emptyList<PbProtocol.FaultRecord>() to FaultQueryStatus.UNQUERIED
+        }
 
         var resetSaidHasRecord: Boolean? = null
         val reset = request(PbProtocol.CMD_FAULT_RESET, null, timeoutMs = 2000L)?.frame
-        if (!sessionOpen || isDisposed) return
+        if (!sessionOpen || isDisposed) {
+            return emptyList<PbProtocol.FaultRecord>() to FaultQueryStatus.UNQUERIED
+        }
 
         if (reset == null) {
             listener.onLog("异常记录 · 重置指针 0x57 无响应，仍继续尝试读取")
@@ -433,7 +513,7 @@ class ProtocolSession(
             listener.onLog("异常记录 · 0x57 返回「无记录」，设备侧没有存过异常")
             lastFaultCount = deviceFaultCount ?: 0
             listener.onFaultRecords(emptyList(), FaultQueryStatus.OK)
-            return
+            return emptyList<PbProtocol.FaultRecord>() to FaultQueryStatus.OK
         } else {
             val head = if (reset.dataLen() >= 1) {
                 "data[0]=0x${(reset.data[0].toInt() and 0xFF).toHex2()}"
@@ -475,8 +555,10 @@ class ProtocolSession(
                 FaultQueryStatus.UNKNOWN
             }
         }
-        lastFaultCount = deviceFaultCount ?: if (records.isNotEmpty()) records.size else -1
-        listener.onFaultRecords(records.sortedByDescending { it.timeSec }, status)
+        val sorted = records.sortedByDescending { it.timeSec }
+        lastFaultCount = deviceFaultCount ?: if (sorted.isNotEmpty()) sorted.size else -1
+        listener.onFaultRecords(sorted, status)
+        return sorted to status
     }
 
     private suspend fun receive(bytes: ByteArray) {
@@ -516,6 +598,19 @@ class ProtocolSession(
             listener.onLog("RX ${PbProtocol.hex(bytes, 0, previewLen)}$suffix  → 净载荷 ${plain.size} 段")
         }
         for (frame in frames) {
+            if (!frame.crcValid) {
+                val cmdHex = "0x${frame.cmd.toHex2()}"
+                val reject = when (crcPolicy) {
+                    CrcPolicy.STRICT -> true
+                    CrcPolicy.COMPAT_STRICT_CRITICAL -> frame.cmd in CRITICAL_CRC_COMMANDS
+                    CrcPolicy.COMPAT_ALLOW_ALL -> false
+                }
+                if (reject) {
+                    listener.onLog("CRC 校验失败，已丢弃命令 $cmdHex 帧（策略=${crcPolicy.name}）")
+                    continue
+                }
+                listener.onLog("CRC 校验失败，兼容模式放行命令 $cmdHex 帧（策略=${crcPolicy.name}）")
+            }
             dispatch(frame)
         }
     }
@@ -523,6 +618,10 @@ class ProtocolSession(
     private suspend fun dispatch(frame: PbProtocol.Frame) {
         var fixedInfo: PbProtocol.FixedInfo? = null
         var dynamicInfo: PbProtocol.DynamicInfo? = null
+        var cellsMv: List<Int>? = null
+        var codeText: String? = null
+        var rawHex: String? = null
+        var timestampText: String? = null
         try {
             when (frame.cmd) {
                 PbProtocol.CMD_FIXED_INFO -> {
@@ -540,13 +639,18 @@ class ProtocolSession(
                     val values = IntArray(frame.dataLen() / 2) { index ->
                         PbProtocol.u16(frame.data, index * 2)
                     }
+                    cellsMv = values.toList()
                     listener.onCells(values)
                 }
                 PbProtocol.CMD_BATTERY_CODE -> {
                     if (frame.dataLen() > 0) {
                         val value = PbProtocol.decodeCodeText(frame.data, skipSeq = true)
-                        if (value.isNotEmpty()) listener.onCode(frame.cmd, value)
-                        else listener.onRawFrame(frame)
+                        if (value.isNotEmpty()) {
+                            codeText = value
+                            listener.onCode(frame.cmd, value)
+                        } else {
+                            listener.onRawFrame(frame)
+                        }
                     } else {
                         listener.onRawFrame(frame)
                     }
@@ -554,8 +658,13 @@ class ProtocolSession(
                 PbProtocol.CMD_PRODUCTION_CODE -> {
                     if (frame.dataLen() > 0) {
                         val value = PbProtocol.decodeCodeText(frame.data, skipSeq = false)
-                        if (value.isNotEmpty()) listener.onCode(frame.cmd, value)
-                        else listener.onRawFrame(frame)
+                        if (value.isNotEmpty()) {
+                            codeText = value
+                            listener.onCode(frame.cmd, value)
+                        } else {
+                            rawHex = PbProtocol.hex(frame.data, 0, frame.data.size)
+                            listener.onRawFrame(frame)
+                        }
                     } else {
                         listener.onRawFrame(frame)
                     }
@@ -563,7 +672,9 @@ class ProtocolSession(
                 PbProtocol.CMD_DEVICE_TIMESTAMP,
                 PbProtocol.CMD_PRODUCTION_TIME -> {
                     val seconds = if (frame.dataLen() >= 4) PbProtocol.u32(frame.data, 0) else 0L
-                    listener.onTimestamp(frame.cmd, if (seconds > 0) PbProtocol.formatTime(seconds) else "设备未设置")
+                    val text = if (seconds > 0) PbProtocol.formatTime(seconds) else "设备未设置"
+                    timestampText = text
+                    listener.onTimestamp(frame.cmd, text)
                 }
                 else -> listener.onRawFrame(frame)
             }
@@ -578,7 +689,17 @@ class ProtocolSession(
                     null
                 }
             }
-            waiter?.complete(DispatchedFrame(frame, fixedInfo, dynamicInfo))
+            waiter?.complete(
+                DispatchedFrame(
+                    frame = frame,
+                    fixedInfo = fixedInfo,
+                    dynamicInfo = dynamicInfo,
+                    cellsMv = cellsMv,
+                    codeText = codeText,
+                    rawHex = rawHex,
+                    timestampText = timestampText,
+                ),
+            )
         }
     }
 
@@ -591,5 +712,11 @@ class ProtocolSession(
 
     private companion object {
         const val MAX_FAULT_RECORDS = 50
+        val CRITICAL_CRC_COMMANDS = setOf(
+            PbProtocol.CMD_HANDSHAKE,
+            PbProtocol.CMD_AUTH,
+            PbProtocol.CMD_SET_TIMESTAMP,
+            PbProtocol.CMD_FAULT_RESET,
+        )
     }
 }

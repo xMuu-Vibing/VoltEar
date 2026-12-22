@@ -9,8 +9,13 @@ import kotlin.js.js
 class WebPlatformServices : PlatformServices {
     override suspend fun loadSnapshotsJson(): String? = readLocalStorage(SNAPSHOT_STORAGE_KEY)
 
-    override suspend fun saveSnapshotsJson(json: String) {
-        writeLocalStorage(SNAPSHOT_STORAGE_KEY, json)
+    override suspend fun saveSnapshotsJson(json: String): Result<Unit> {
+        val error = writeLocalStorage(SNAPSHOT_STORAGE_KEY, json)
+        return if (error.isEmpty()) {
+            Result.success(Unit)
+        } else {
+            Result.failure(IllegalStateException(error))
+        }
     }
 
     override fun exportText(
@@ -45,8 +50,8 @@ private fun readLocalStorage(key: String): String? = js(
 )
 
 @OptIn(ExperimentalWasmJsInterop::class)
-private fun writeLocalStorage(key: String, value: String): Unit = js(
-    """(() => { try { window.localStorage.setItem(key, value); } catch (_e) {} })()""",
+private fun writeLocalStorage(key: String, value: String): String = js(
+    """(() => { try { window.localStorage.setItem(key, value); return ''; } catch (e) { return (e && e.message) ? String(e.message) : 'localStorage 写入失败'; } })()""",
 )
 
 @OptIn(ExperimentalWasmJsInterop::class)

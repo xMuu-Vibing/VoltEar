@@ -35,7 +35,7 @@ class AndroidPlatformServices(context: Context) : PlatformServices {
         legacy
     }
 
-    override suspend fun saveSnapshotsJson(json: String) = withContext(Dispatchers.IO) {
+    override suspend fun saveSnapshotsJson(json: String): Result<Unit> = withContext(Dispatchers.IO) {
         writeAtomically(json)
     }
 
@@ -74,11 +74,13 @@ class AndroidPlatformServices(context: Context) : PlatformServices {
         Result.failure(e)
     }
 
-    private fun writeAtomically(json: String) {
+    private fun writeAtomically(json: String): Result<Unit> {
         val parent = snapshotFile.parentFile ?: appContext.filesDir
-        if (!parent.exists()) parent.mkdirs()
+        if (!parent.exists() && !parent.mkdirs() && !parent.exists()) {
+            return Result.failure(IllegalStateException("无法创建快照目录: ${parent.absolutePath}"))
+        }
         val tmp = File(parent, "$SNAPSHOT_FILE_NAME.tmp")
-        try {
+        return try {
             FileOutputStream(tmp).use { fos ->
                 fos.write(json.toByteArray(Charsets.UTF_8))
                 fos.fd.sync()
@@ -92,8 +94,13 @@ class AndroidPlatformServices(context: Context) : PlatformServices {
                     tmp.delete()
                 }
             }
-        } catch (_: Exception) {
-            runCatching { tmp.delete() }
+            Result.success(Unit)
+        } catch (e: Exception) {
+            try {
+                tmp.delete()
+            } catch (_: Exception) {
+            }
+            Result.failure(e)
         }
     }
 

@@ -44,6 +44,8 @@ class PbProtocolTest {
 
         assertEquals(2, frames.size)
         assertEquals(0, parser.crcFailCount)
+        assertTrue(frames[0].crcValid)
+        assertTrue(frames[1].crcValid)
         assertEquals(PbProtocol.CMD_FIXED_INFO, frames[0].cmd)
         assertContentEquals(payload, frames[0].data)
         assertEquals(PbProtocol.CMD_DYNAMIC_INFO, frames[1].cmd)
@@ -86,6 +88,8 @@ class PbProtocolTest {
         val exactOut = mutableListOf<PbProtocol.Frame>()
         parserExact.feed(exactStream, 0, exactStream.size, exactOut)
         assertEquals(1, parserExact.crcFailCount)
+        assertEquals(1, exactOut.size)
+        assertEquals(false, exactOut[0].crcValid)
 
         // 513 body bytes resets before TAIL, ignores TAIL, and recovers on next valid frame.
         val overBody = ByteArray(PbProtocol.Parser.MAX_FRAME_BODY_SIZE + 1)

@@ -680,8 +680,8 @@ class PbProtocol private constructor() {
 
     // ===================== 流式解帧 =====================
 
-    /** 一帧解析结果。 */
-    class Frame(val cmd: Int, val data: ByteArray) {
+    /** 一帧解析结果；保留 crcValid 标记供会话层按 CrcPolicy 决定放行或拒收。 */
+    class Frame(val cmd: Int, val data: ByteArray, val crcValid: Boolean = true) {
         fun dataLen(): Int = data.size
     }
 
@@ -765,17 +765,16 @@ class PbProtocol private constructor() {
             if (body.size < 3 + dlen + 2) return null
             val crcCalc = PbProtocol.crc16ccitt(body, 0, 3 + dlen, 0)
             val crcGot = (body[3 + dlen].toInt() and 0xFF) or ((body[4 + dlen].toInt() and 0xFF) shl 8)
-            // 对齐官网 check.js：CRC 对不上不丢帧，只记一次告警并照常解析。
-            // 官网注释原话是「不阻断，某些设备可能 CRC 计算方式略有不同」。
-            // 代价是坏帧也可能被采纳，故保留 crcFailCount 计数供排障时判断
-            // 到底是设备 CRC 算法不同（偶尔几次）还是链路噪声（频繁）。
-            if (crcCalc != crcGot) {
+            val crcValid = crcCalc == crcGot
+            // Parser 只做帧结构与 CRC 校验标记，保留原始帧以便排障和兼容不同设备；
+            // 是否放行或丢弃坏帧由上层 ProtocolSession 的 CrcPolicy 显式决定。
+            if (!crcValid) {
                 crcFailCount++
                 lastCrcFailCmd = cmd
             }
             val data = ByteArray(dlen)
             body.copyInto(data, destinationOffset = 0, startIndex = 3, endIndex = 3 + dlen)
-            return Frame(cmd, data)
+            return Frame(cmd, data, crcValid = crcValid)
         }
     }
 

@@ -9,12 +9,17 @@ import kotlin.test.assertTrue
 private class InMemoryPlatformServices(initialJson: String? = null) : PlatformServices {
     var storedJson: String? = initialJson
     var saveCount: Int = 0
+    var failNextSave: Throwable? = null
 
     override suspend fun loadSnapshotsJson(): String? = storedJson
 
-    override suspend fun saveSnapshotsJson(json: String) {
+    override suspend fun saveSnapshotsJson(json: String): Result<Unit> {
+        failNextSave?.let { error ->
+            return Result.failure(error)
+        }
         storedJson = json
         saveCount++
+        return Result.success(Unit)
     }
 }
 
@@ -187,13 +192,41 @@ class SnapshotModelTest {
         assertEquals(listOf(40L, 30L, 20L), reloaded.load().map { it.connectionId })
 
         // Delete single, delete many, and clear.
-        reloaded.delete(30L)
+        assertTrue(reloaded.delete(30L).isSuccess)
         assertEquals(listOf(40L, 20L), reloaded.current().map { it.connectionId })
-        reloaded.deleteMany(setOf(20L, 999L))
+        assertTrue(reloaded.deleteMany(setOf(20L, 999L)).isSuccess)
         assertEquals(listOf(40L), reloaded.current().map { it.connectionId })
-        reloaded.clear()
+        assertTrue(reloaded.clear().isSuccess)
         assertTrue(reloaded.current().isEmpty())
         assertEquals("[]", fake.storedJson)
+    }
+
+    @Test
+    fun repositoryPreservesMemoryStateWhenPersistenceFails() = runTest {
+        val fake = InMemoryPlatformServices()
+        val repo = SnapshotRepository(fake, maxItems = 5)
+        assertTrue(repo.save(ConnectionSnapshot(connectionId = 1L, modelLabel = "Saved")).isSuccess)
+        assertEquals(listOf(1L), repo.current().map { it.connectionId })
+        val persistedBeforeFailure = fake.storedJson
+
+        fake.failNextSave = IllegalStateException("disk full")
+
+        val saveFailure = repo.save(ConnectionSnapshot(connectionId = 2L, modelLabel = "Unsaved"))
+        assertTrue(saveFailure.isFailure)
+        assertEquals(listOf(1L), repo.current().map { it.connectionId })
+        assertEquals(persistedBeforeFailure, fake.storedJson)
+
+        val deleteFailure = repo.delete(1L)
+        assertTrue(deleteFailure.isFailure)
+        assertEquals(listOf(1L), repo.current().map { it.connectionId })
+
+        val deleteManyFailure = repo.deleteMany(setOf(1L))
+        assertTrue(deleteManyFailure.isFailure)
+        assertEquals(listOf(1L), repo.current().map { it.connectionId })
+
+        val clearFailure = repo.clear()
+        assertTrue(clearFailure.isFailure)
+        assertEquals(listOf(1L), repo.current().map { it.connectionId })
     }
 
     @Test

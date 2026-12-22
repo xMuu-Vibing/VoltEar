@@ -132,9 +132,10 @@ fun HistoryScreen(
                                 onDelete = {
                                     val ids = selected
                                     if (ids.isNotEmpty()) {
-                                        selected = emptySet()
-                                        state.historySelecting = false
-                                        state.deleteSnapshots(ids)
+                                        state.deleteSnapshots(ids) {
+                                            selected = emptySet()
+                                            state.historySelecting = false
+                                        }
                                     }
                                 },
                             )
@@ -144,6 +145,15 @@ fun HistoryScreen(
             }
         },
     ) {
+        if (state.storageError.isNotEmpty()) {
+            item(key = "storage-error") {
+                StorageErrorBanner(
+                    message = state.storageError,
+                    onDismiss = { state.clearStorageError() },
+                )
+                Spacer(Modifier.height(10.dp))
+            }
+        }
         if (items.isEmpty()) {
             item(key = "empty") {
                 SnapshotEmptyState()
@@ -237,6 +247,37 @@ private fun BatchActions(
         },
         onDismiss = { askDelete = false },
     )
+}
+
+@Composable
+private fun StorageErrorBanner(
+    message: String,
+    onDismiss: () -> Unit,
+) {
+    val colors = MiuixTheme.colorScheme
+    val ts = MiuixTheme.textStyles
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        cornerRadius = 14.dp,
+        insideMargin = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = message,
+                fontSize = ts.footnote1.fontSize,
+                color = colors.error,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                text = "关闭",
+                onClick = onDismiss,
+            )
+        }
+    }
 }
 
 @Composable
@@ -399,6 +440,13 @@ fun SnapshotDetailScreen(
             actions = actions,
             bottomPadding = 32.dp,
         ) {
+            if (state.storageError.isNotEmpty()) {
+                StorageErrorBanner(
+                    message = state.storageError,
+                    onDismiss = { state.clearStorageError() },
+                )
+                Spacer(Modifier.height(10.dp))
+            }
             if (exportFeedback.isNotEmpty()) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -459,8 +507,7 @@ fun SnapshotDetailScreen(
             val id = snapshot?.connectionId
             confirmDelete = false
             if (id != null) {
-                state.deleteSnapshot(id)
-                onBack()
+                state.deleteSnapshot(id, onDeleted = onBack)
             }
         },
         onDismiss = { confirmDelete = false },

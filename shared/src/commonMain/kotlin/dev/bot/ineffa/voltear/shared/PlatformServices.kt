@@ -5,7 +5,7 @@ import androidx.compose.runtime.Composable
 /** Platform-specific persistence, sharing, and navigation hooks shared across Android and Web. */
 interface PlatformServices {
     suspend fun loadSnapshotsJson(): String? = null
-    suspend fun saveSnapshotsJson(json: String) {}
+    suspend fun saveSnapshotsJson(json: String): Result<Unit> = Result.success(Unit)
     fun exportText(
         fileName: String,
         mimeType: String,
