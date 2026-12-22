@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -47,6 +48,7 @@ import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.basic.rememberPullToRefreshState
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Back
+import top.yukonga.miuix.kmp.icon.symbol.ChevronForward
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.window.WindowDialog
@@ -234,7 +236,7 @@ fun GroupTitle(
 @Composable
 fun SettingsCard(
     modifier: Modifier = Modifier,
-    insideMargin: PaddingValues = PaddingValues(vertical = 2.dp),
+    insideMargin: PaddingValues = PaddingValues(0.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Card(
@@ -242,6 +244,16 @@ fun SettingsCard(
         cornerRadius = 16.dp,
         insideMargin = insideMargin,
         content = content,
+    )
+}
+
+@Composable
+fun SettingsChevron(contentDescription: String? = null) {
+    Icon(
+        imageVector = MiuixIcons.Symbol.ChevronForward.toImageVector(),
+        contentDescription = contentDescription,
+        modifier = Modifier.size(16.dp),
+        tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
     )
 }
 
