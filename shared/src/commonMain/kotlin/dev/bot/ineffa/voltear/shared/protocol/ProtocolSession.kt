@@ -66,6 +66,16 @@ data class QuerySnapshot(
             faultRecords.isNotEmpty()
 }
 
+/** 供调试界面实时展示的会话诊断快照。 */
+data class SessionDiagnostics(
+    val state: ProtocolSession.State = ProtocolSession.State.IDLE,
+    val transportMode: TransportMode? = null,
+    val rxCallbacks: Int = 0,
+    val rxBytes: Long = 0L,
+    val crcFailCount: Int = 0,
+    val lastCrcFailCmd: Int = -1,
+)
+
 /** Shared protocol state machine. Platform code only supplies raw MIDI bytes. */
 class ProtocolSession(
     private val transport: MidiTransport,
@@ -85,6 +95,7 @@ class ProtocolSession(
         fun onTimestamp(command: Int, value: String) {}
         fun onFaultRecords(records: List<PbProtocol.FaultRecord>, status: FaultQueryStatus) {}
         fun onRawFrame(frame: PbProtocol.Frame) {}
+        fun onDiagnostics(diagnostics: SessionDiagnostics) {}
         fun onLog(line: String) {}
         fun onClosed(reason: String) {}
     }
@@ -111,9 +122,11 @@ class ProtocolSession(
     private val closeMutex = Mutex()
     private val pendingMutex = Mutex()
     private val rxStateMutex = Mutex()
-    private val parser = PbProtocol.Parser()
+    private var parser = PbProtocol.Parser()
     private val unwrapper = PbProtocol.VendorSysexUnwrapper()
 
+    @Volatile private var activeCrcPolicy: CrcPolicy = crcPolicy
+    @Volatile private var transportOverride: TransportModeOverride = TransportModeOverride.AUTO
     @Volatile private var activeTransportMode: TransportMode = TransportMode.CH9347
     @Volatile private var pendingKtkUptInit: CompletableDeferred<Boolean>? = null
     @Volatile private var pendingCommand = -1
@@ -125,6 +138,8 @@ class ProtocolSession(
     @Volatile private var isDisposed = false
     @Volatile private var rxCallbacks = 0
     @Volatile private var rxBytes = 0L
+    @Volatile private var crcFailCountSnapshot = 0
+    @Volatile private var lastCrcFailCmdSnapshot = -1
     @Volatile private var cellSeriesCount = 0
 
     private var timeoutStreak = 0
@@ -136,16 +151,24 @@ class ProtocolSession(
         if (isDisposed) return false
 
         setState(State.CONNECTING)
-        val detectedMode = PbProtocol.detectTransportMode(device)
+        val override = transportOverride
+        val detectedMode = when (override) {
+            TransportModeOverride.AUTO -> PbProtocol.detectTransportMode(device)
+            TransportModeOverride.FORCE_CH9347 -> TransportMode.CH9347
+            TransportModeOverride.FORCE_KTKUPT -> TransportMode.KTKUPT
+        }
         rxStateMutex.withLock {
             activeTransportMode = detectedMode
-            parser.reset()
+            parser = PbProtocol.Parser()
             unwrapper.reset(detectedMode)
         }
         rxCallbacks = 0
         rxBytes = 0L
+        crcFailCountSnapshot = 0
+        lastCrcFailCmdSnapshot = -1
         cellSeriesCount = 0
         lastFaultCount = -1
+        emitDiagnostics()
         pendingMutex.withLock {
             timeoutStreak = 0
             pendingKtkUptInit = null
@@ -174,7 +197,8 @@ class ProtocolSession(
             }
 
             setState(State.CONNECTED)
-            listener.onLog("MIDI 通道已建立 · 识别通道模式：${detectedMode.label}")
+            val overrideNote = if (override != TransportModeOverride.AUTO) "（已强制覆写）" else ""
+            listener.onLog("MIDI 通道已建立 · 识别通道模式：${detectedMode.label}$overrideNote")
 
             if (detectedMode == TransportMode.CH9347) {
                 if (!sendCh9347InitProbe()) return false
@@ -221,14 +245,19 @@ class ProtocolSession(
                         delay(settleDelayMs)
                     }
                     if (isDisposed || !sessionOpen) return false
-                } else {
+                } else if (override == TransportModeOverride.AUTO) {
                     listener.onLog("初始化探针 · KTKUPT ${ktkuptInitTimeoutMs}ms 内无应答，回退尝试 CH9347 模式")
                     rxStateMutex.withLock {
                         activeTransportMode = TransportMode.CH9347
                         unwrapper.reset(TransportMode.CH9347)
                         parser.reset()
                     }
+                    emitDiagnostics()
                     if (!sendCh9347InitProbe()) return false
+                } else {
+                    listener.onLog(
+                        "初始化探针 · 强制 KTKUPT 模式，${ktkuptInitTimeoutMs}ms 内无应答，跳过 CH9347 回退，继续握手",
+                    )
                 }
             }
 
@@ -362,6 +391,164 @@ class ProtocolSession(
 
     fun transportMode(): TransportMode = activeTransportMode
 
+    fun crcPolicy(): CrcPolicy = activeCrcPolicy
+
+    fun setCrcPolicy(policy: CrcPolicy) {
+        activeCrcPolicy = policy
+        listener.onLog("CRC 策略已切换为 ${policy.name}")
+    }
+
+    fun transportModeOverride(): TransportModeOverride = transportOverride
+
+    fun setTransportModeOverride(override: TransportModeOverride) {
+        transportOverride = override
+        listener.onLog("通道模式覆写已切换为 ${override.label}")
+    }
+
+    fun diagnostics(): SessionDiagnostics = SessionDiagnostics(
+        state = currentState,
+        transportMode = when (currentState) {
+            State.IDLE -> null
+            State.CONNECTING,
+            State.CONNECTED,
+            State.AUTHED -> activeTransportMode
+        },
+        rxCallbacks = rxCallbacks,
+        rxBytes = rxBytes,
+        crcFailCount = crcFailCountSnapshot,
+        lastCrcFailCmd = lastCrcFailCmdSnapshot,
+    )
+
+    /** 调试用单条命令发送：不计入连续超时自动断开计数。 */
+    suspend fun sendRawCommand(
+        command: Int,
+        data: ByteArray? = null,
+        timeoutMs: Long = 1500L,
+    ): CommandResult {
+        val cmd = command and 0xFF
+        val payload = data?.copyOf() ?: ByteArray(0)
+        val payloadHex = if (payload.isNotEmpty()) PbProtocol.hex(payload, 0, payload.size) else ""
+        val mode = if (currentState == State.IDLE) null else activeTransportMode
+        if (command !in 0..0xFF) {
+            return CommandResult(
+                command = command,
+                requestPayloadHex = payloadHex,
+                transportMode = mode,
+                elapsedMs = 0L,
+                success = false,
+                errorMessage = "命令码超出范围（00~FF）",
+            )
+        }
+        if (currentState != State.AUTHED || !sessionOpen || isDisposed) {
+            return CommandResult(
+                command = cmd,
+                requestPayloadHex = payloadHex,
+                transportMode = mode,
+                elapsedMs = 0L,
+                success = false,
+                errorMessage = "设备未认证，无法发送指令",
+            )
+        }
+        val frameSize = PbProtocol.buildFrame(cmd, payload.takeIf { it.isNotEmpty() }).size
+        if (frameSize > PbProtocol.Parser.MAX_FRAME_BODY_SIZE) {
+            return CommandResult(
+                command = cmd,
+                requestPayloadHex = payloadHex,
+                transportMode = mode,
+                elapsedMs = 0L,
+                success = false,
+                errorMessage = "帧长度 ${frameSize}B 超过上限 ${PbProtocol.Parser.MAX_FRAME_BODY_SIZE}B",
+            )
+        }
+        val startMs = Clock.System.now().toEpochMilliseconds()
+        val dispatched = request(
+            command = cmd,
+            data = payload.takeIf { it.isNotEmpty() },
+            timeoutMs = timeoutMs,
+            countTimeoutTowardsDisconnect = false,
+        )
+        val elapsedMs = (Clock.System.now().toEpochMilliseconds() - startMs).coerceAtLeast(0L)
+        if (dispatched == null) {
+            val error = if (!sessionOpen || isDisposed || currentState != State.AUTHED) {
+                "会话已断开"
+            } else {
+                "等待 ${timeoutMs}ms 无响应"
+            }
+            return CommandResult(
+                command = cmd,
+                requestPayloadHex = payloadHex,
+                transportMode = activeTransportMode,
+                elapsedMs = elapsedMs,
+                success = false,
+                errorMessage = error,
+            )
+        }
+        val frame = dispatched.frame
+        return CommandResult(
+            command = cmd,
+            requestPayloadHex = payloadHex,
+            transportMode = activeTransportMode,
+            elapsedMs = elapsedMs,
+            success = true,
+            responseFrameHex = if (frame.dataLen() > 0) PbProtocol.hex(frame.data, 0, frame.data.size) else "",
+            responseDataLen = frame.dataLen(),
+            crcValid = frame.crcValid,
+            parsedSummary = DebugProtocolTools.formatFrameSummary(frame),
+        )
+    }
+
+    /** 调试用手动读取异常记录（完整执行 0x57 重置 + 0x58 逐条拉取）。 */
+    suspend fun queryFaultRecordsManual(): CommandResult {
+        if (currentState != State.AUTHED || !sessionOpen || isDisposed) {
+            return CommandResult(
+                command = PbProtocol.CMD_FAULT_RECORD,
+                requestPayloadHex = "",
+                transportMode = null,
+                elapsedMs = 0L,
+                success = false,
+                errorMessage = "设备未认证，无法读取异常记录",
+            )
+        }
+        val startMs = Clock.System.now().toEpochMilliseconds()
+        val (records, status) = queryFaultRecords(deviceFaultCount = null)
+        val elapsedMs = (Clock.System.now().toEpochMilliseconds() - startMs).coerceAtLeast(0L)
+        return when (status) {
+            FaultQueryStatus.OK -> CommandResult(
+                command = PbProtocol.CMD_FAULT_RECORD,
+                requestPayloadHex = "",
+                transportMode = activeTransportMode,
+                elapsedMs = elapsedMs,
+                success = true,
+                responseDataLen = records.size,
+                parsedSummary = if (records.isEmpty()) "无异常记录" else "已读取 ${records.size} 条异常记录",
+            )
+            FaultQueryStatus.READ_FAILED -> CommandResult(
+                command = PbProtocol.CMD_FAULT_RECORD,
+                requestPayloadHex = "",
+                transportMode = activeTransportMode,
+                elapsedMs = elapsedMs,
+                success = false,
+                errorMessage = "读取失败：0x57 报告有记录，但 0x58 未取回数据",
+            )
+            FaultQueryStatus.UNKNOWN -> CommandResult(
+                command = PbProtocol.CMD_FAULT_RECORD,
+                requestPayloadHex = "",
+                transportMode = activeTransportMode,
+                elapsedMs = elapsedMs,
+                success = false,
+                errorMessage = "状态不明：0x57 无响应且 0x58 未返回数据",
+            )
+            FaultQueryStatus.UNQUERIED -> CommandResult(
+                command = PbProtocol.CMD_FAULT_RECORD,
+                requestPayloadHex = "",
+                transportMode = activeTransportMode,
+                elapsedMs = elapsedMs,
+                success = false,
+                errorMessage = "会话已断开或未执行查询",
+            )
+        }
+    }
+
     suspend fun close(reason: String = "") = closeMutex.withLock {
         sessionOpen = false
         val (pending, initWaiter) = pendingMutex.withLock {
@@ -397,6 +584,8 @@ class ProtocolSession(
                 if (wasState != State.IDLE && reason.isNotEmpty()) {
                     listener.onClosed(reason)
                 }
+            } else {
+                emitDiagnostics()
             }
         }
     }
@@ -467,6 +656,7 @@ class ProtocolSession(
         command: Int,
         data: ByteArray?,
         timeoutMs: Long = 1200L,
+        countTimeoutTowardsDisconnect: Boolean = true,
     ): DispatchedFrame? = requestMutex.withLock {
         if (!sessionOpen || isDisposed) return@withLock null
         val frame = PbProtocol.buildFrame(command, data)
@@ -521,17 +711,25 @@ class ProtocolSession(
 
         if (result == null) {
             if (!sessionOpen || isDisposed) return@withLock null
-            val streak = pendingMutex.withLock { ++timeoutStreak }
-            listener.onLog(
-                "超时判定 · 命令 0x${command.toHex2()} · 等待 ${timeoutMs}ms · " +
-                    "接收回调 $rxCallbacks 次(+${rxCallbacks - startedCallbacks}) / " +
-                    "共 ${rxBytes}B(+${rxBytes - startedBytes})",
-            )
-            if (streak >= 3) {
-                listener.onLog("连续 $streak 次无响应，判定设备已退出数据模式")
-                close("连续无响应，已断开")
+            if (countTimeoutTowardsDisconnect) {
+                val streak = pendingMutex.withLock { ++timeoutStreak }
+                listener.onLog(
+                    "超时判定 · 命令 0x${command.toHex2()} · 等待 ${timeoutMs}ms · " +
+                        "接收回调 $rxCallbacks 次(+${rxCallbacks - startedCallbacks}) / " +
+                        "共 ${rxBytes}B(+${rxBytes - startedBytes})",
+                )
+                if (streak >= 3) {
+                    listener.onLog("连续 $streak 次无响应，判定设备已退出数据模式")
+                    close("连续无响应，已断开")
+                }
+            } else {
+                listener.onLog(
+                    "调试指令超时 · 命令 0x${command.toHex2()} · 等待 ${timeoutMs}ms · " +
+                        "接收回调 $rxCallbacks 次(+${rxCallbacks - startedCallbacks}) / " +
+                        "共 ${rxBytes}B(+${rxBytes - startedBytes})",
+                )
             }
-        } else {
+        } else if (countTimeoutTowardsDisconnect) {
             pendingMutex.withLock { timeoutStreak = 0 }
         }
         result
@@ -658,6 +856,7 @@ class ProtocolSession(
         rxCallbacks++
         rxBytes += bytes.size
         if (bytes.isEmpty()) {
+            emitDiagnostics()
             listener.onLog("RX 心跳 · 第 $rxCallbacks 次回调 · 0B · 累计 ${rxBytes}B")
             return
         }
@@ -683,7 +882,10 @@ class ProtocolSession(
             }
             crcFailsAfter = parser.crcFailCount
             lastCrcFailCmd = parser.lastCrcFailCmd
+            crcFailCountSnapshot = crcFailsAfter
+            lastCrcFailCmdSnapshot = lastCrcFailCmd
         }
+        emitDiagnostics()
         for (ctrl in ctrls) {
             listener.onLog("RX 控制帧 · 类型 0x${ctrl.type.toHex2()} · ${ctrl.payload.size}B: ${ctrl.hex()}")
             if (mode == TransportMode.KTKUPT && ctrl.type == PbProtocol.KTKUPT_CMD_INIT) {
@@ -706,19 +908,20 @@ class ProtocolSession(
             val suffix = if (bytes.size > 24) " …(${bytes.size}B)" else ""
             listener.onLog("RX ${PbProtocol.hex(bytes, 0, previewLen)}$suffix  → 净载荷 ${plain.size} 段")
         }
+        val policy = activeCrcPolicy
         for (frame in frames) {
             if (!frame.crcValid) {
                 val cmdHex = "0x${frame.cmd.toHex2()}"
-                val reject = when (crcPolicy) {
+                val reject = when (policy) {
                     CrcPolicy.STRICT -> true
                     CrcPolicy.COMPAT_STRICT_CRITICAL -> frame.cmd in CRITICAL_CRC_COMMANDS
                     CrcPolicy.COMPAT_ALLOW_ALL -> false
                 }
                 if (reject) {
-                    listener.onLog("CRC 校验失败，已丢弃命令 $cmdHex 帧（策略=${crcPolicy.name}）")
+                    listener.onLog("CRC 校验失败，已丢弃命令 $cmdHex 帧（策略=${policy.name}）")
                     continue
                 }
-                listener.onLog("CRC 校验失败，兼容模式放行命令 $cmdHex 帧（策略=${crcPolicy.name}）")
+                listener.onLog("CRC 校验失败，兼容模式放行命令 $cmdHex 帧（策略=${policy.name}）")
             }
             dispatch(frame)
         }
@@ -812,9 +1015,14 @@ class ProtocolSession(
         }
     }
 
+    private fun emitDiagnostics() {
+        listener.onDiagnostics(diagnostics())
+    }
+
     private fun setState(state: State) {
         currentState = state
         listener.onState(state)
+        emitDiagnostics()
     }
 
     private fun Int.toHex2(): String = (this and 0xFF).toString(16).uppercase().padStart(2, '0')

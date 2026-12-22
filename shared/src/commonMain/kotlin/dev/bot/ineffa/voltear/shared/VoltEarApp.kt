@@ -27,9 +27,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.unit.dp
 import dev.bot.ineffa.voltear.shared.ui.AboutScreen
+import dev.bot.ineffa.voltear.shared.ui.BatteryCodeToolScreen
 import dev.bot.ineffa.voltear.shared.ui.DebugScreen
 import dev.bot.ineffa.voltear.shared.ui.DetailPage
 import dev.bot.ineffa.voltear.shared.ui.DeviceScreen
+import dev.bot.ineffa.voltear.shared.ui.FrameInspectorScreen
 import dev.bot.ineffa.voltear.shared.ui.HistoryScreen
 import dev.bot.ineffa.voltear.shared.ui.LicenseScreen
 import dev.bot.ineffa.voltear.shared.ui.LogScreen
@@ -115,6 +117,8 @@ fun VoltEarApp(
 private fun PageContent(state: SharedUiState, hasBottomBar: Boolean) {
     when (state.detailPage) {
         DetailPage.LOGS -> LogScreen(state) { state.navigateBack() }
+        DetailPage.BATTERY_DECODER -> BatteryCodeToolScreen(state) { state.navigateBack() }
+        DetailPage.FRAME_INSPECTOR -> FrameInspectorScreen(state) { state.navigateBack() }
         DetailPage.LICENSES -> LicenseScreen { state.navigateBack() }
         DetailPage.SUPPORTED_DEVICES -> SupportedDevicesScreen { state.navigateBack() }
         DetailPage.SNAPSHOT_DETAIL -> SnapshotDetailScreen(state) { state.navigateBack() }

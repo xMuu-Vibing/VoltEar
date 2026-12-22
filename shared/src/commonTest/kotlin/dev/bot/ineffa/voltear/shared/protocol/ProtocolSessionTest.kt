@@ -722,4 +722,120 @@ class ProtocolSessionTest {
             session.dispose()
         }
     }
+
+    @Test
+    fun runtimeCrcPolicyAndDiagnosticsUpdateLive() = runTest {
+        val transport = FakeMidiTransport(
+            onSend = standardAutoResponder { t, frame ->
+                if (frame.cmd == PbProtocol.CMD_DYNAMIC_INFO) {
+                    t.emitCorruptedCrcFrame(PbProtocol.CMD_DYNAMIC_INFO, dynamicPayload(faultCount = 0))
+                } else if (frame.cmd == PbProtocol.CMD_CELL_VOLTAGES) {
+                    t.emitFrame(PbProtocol.CMD_CELL_VOLTAGES, byteArrayOf(0xB8.toByte(), 0x0B))
+                }
+            },
+        )
+        val listener = RecordingListener()
+        val session = ProtocolSession(transport, listener, probeDelayMs = 0L)
+        try {
+            assertTrue(session.connect(testDevice))
+            assertTrue(session.queryLive())
+            assertEquals(1, listener.dynamicInfos.size)
+            val diagAfterCompat = session.diagnostics()
+            assertTrue(diagAfterCompat.rxCallbacks >= 3)
+            assertTrue(diagAfterCompat.rxBytes > 0L)
+            assertEquals(1, diagAfterCompat.crcFailCount)
+            assertEquals(PbProtocol.CMD_DYNAMIC_INFO, diagAfterCompat.lastCrcFailCmd)
+
+            session.setCrcPolicy(CrcPolicy.STRICT)
+            assertEquals(CrcPolicy.STRICT, session.crcPolicy())
+            assertTrue(session.queryLive())
+            assertEquals(1, listener.dynamicInfos.size)
+            assertEquals(2, session.diagnostics().crcFailCount)
+        } finally {
+            session.dispose()
+        }
+    }
+
+    @Test
+    fun transportModeOverrideControlsCh9347AndKtkUptFallback() = runTest {
+        val genericDevice = MidiDeviceDescriptor(id = "g1", name = "Generic USB MIDI")
+        val chTransport = FakeMidiTransport(onSend = standardAutoResponder())
+        val chSession = ProtocolSession(chTransport, RecordingListener(), probeDelayMs = 0L, ktkuptInitTimeoutMs = 50L)
+        try {
+            chSession.setTransportModeOverride(TransportModeOverride.FORCE_CH9347)
+            assertTrue(chSession.connect(genericDevice))
+            assertEquals(TransportMode.CH9347, chSession.transportMode())
+            // First packet must be CH9347 0x55 control probe, not KTKUPT 0x00 init.
+            assertEquals(0x55, chTransport.sentPackets[0][4].toInt() and 0xFF)
+        } finally {
+            chSession.dispose()
+        }
+
+        val ktUnwrapper = PbProtocol.VendorSysexUnwrapper(TransportMode.KTKUPT)
+        val ktParser = PbProtocol.Parser()
+        val ktTransport = FakeMidiTransport { t, packet ->
+            if (packet.contentEquals(PbProtocol.buildKtkUptInit())) {
+                return@FakeMidiTransport // Simulate silent init ACK.
+            }
+            val plain = mutableListOf<ByteArray>()
+            ktUnwrapper.feed(packet, 0, packet.size, plain)
+            val frames = mutableListOf<PbProtocol.Frame>()
+            plain.forEach { chunk -> ktParser.feed(chunk, 0, chunk.size, frames) }
+            for (frame in frames) {
+                when (frame.cmd) {
+                    PbProtocol.CMD_HANDSHAKE -> t.emitRaw(
+                        PbProtocol.wrapKtkUptSysex(
+                            PbProtocol.buildFrame(PbProtocol.CMD_HANDSHAKE, byteArrayOf(0x01, 0x00, 0x10, 0x20, 0x30, 0x40)),
+                        ),
+                    )
+                    PbProtocol.CMD_AUTH -> t.emitRaw(
+                        PbProtocol.wrapKtkUptSysex(
+                            PbProtocol.buildFrame(PbProtocol.CMD_AUTH, byteArrayOf(0x00, 0x00)),
+                        ),
+                    )
+                }
+            }
+        }
+        val ktSession = ProtocolSession(ktTransport, RecordingListener(), probeDelayMs = 0L, ktkuptInitTimeoutMs = 50L)
+        try {
+            ktSession.setTransportModeOverride(TransportModeOverride.FORCE_KTKUPT)
+            assertTrue(ktSession.connect(testDevice))
+            assertEquals(TransportMode.KTKUPT, ktSession.transportMode())
+            assertContentEquals(PbProtocol.buildKtkUptInit(), ktTransport.sentPackets[0])
+            // Must NOT send CH9347 0x55 probe as second packet.
+            assertFalse(ktTransport.sentPackets.any { it.size > 4 && (it[4].toInt() and 0xFF) == 0x55 })
+        } finally {
+            ktSession.dispose()
+        }
+    }
+
+    @Test
+    fun sendRawCommandReturnsSummaryAndDoesNotDisconnectOnThreeTimeouts() = runTest {
+        val transport = FakeMidiTransport(
+            onSend = standardAutoResponder { t, frame ->
+                if (frame.cmd == PbProtocol.CMD_FIXED_INFO) {
+                    t.emitFrame(PbProtocol.CMD_FIXED_INFO, fixedPayload())
+                }
+            },
+        )
+        val listener = RecordingListener()
+        val session = ProtocolSession(transport, listener, probeDelayMs = 0L)
+        try {
+            assertTrue(session.connect(testDevice))
+            val ok = session.sendRawCommand(PbProtocol.CMD_FIXED_INFO, timeoutMs = 200L)
+            assertTrue(ok.success)
+            assertEquals(true, ok.crcValid)
+            assertTrue(ok.parsedSummary.contains("LPB200-JD"))
+            assertTrue(ok.responseFrameHex.isNotEmpty())
+
+            repeat(3) {
+                val timeout = session.sendRawCommand(0x99, timeoutMs = 40L)
+                assertFalse(timeout.success)
+                assertTrue(timeout.errorMessage.contains("无响应"))
+            }
+            assertEquals(ProtocolSession.State.AUTHED, session.state())
+        } finally {
+            session.dispose()
+        }
+    }
 }

@@ -253,4 +253,65 @@ class SharedUiStateTest {
             state.dispose()
         }
     }
+
+    @Test
+    fun debugControlsPausePollHoldManualDisconnectAndSendTestCommand() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val fixedBytes = byteArrayOf(
+            0x02, 0x01, 0x03, 0x02, 0x00, 0x00, 0x05, 0x04,
+            0x00, 0x00, 0x01, 0x01, 0x88.toByte(), 0x13, 0x21, 0x21,
+        )
+        val dynamicBytes = byteArrayOf(
+            0x00, 0x00, 0x00, 0x00,
+            0xE0.toByte(), 0x2E,
+            25, 22, 30,
+            0x00, 0x00, 0x00,
+            75, 99,
+            0x10, 0x27,
+            0x40, 0x1F,
+            10, 0,
+        )
+        val transport = FakeTransport { t, packet ->
+            val frame = t.decodeFrame(packet) ?: return@FakeTransport
+            when (frame.cmd) {
+                PbProtocol.CMD_HANDSHAKE -> t.emitFrame(PbProtocol.CMD_HANDSHAKE, byteArrayOf(0x01, 0x00, 0x10, 0x20, 0x30, 0x40))
+                PbProtocol.CMD_AUTH -> t.emitFrame(PbProtocol.CMD_AUTH, byteArrayOf(0x00, 0x00))
+                PbProtocol.CMD_FIXED_INFO -> t.emitFrame(PbProtocol.CMD_FIXED_INFO, fixedBytes)
+                PbProtocol.CMD_DYNAMIC_INFO -> t.emitFrame(PbProtocol.CMD_DYNAMIC_INFO, dynamicBytes)
+                PbProtocol.CMD_CELL_VOLTAGES -> t.emitFrame(PbProtocol.CMD_CELL_VOLTAGES, byteArrayOf(0xB8.toByte(), 0x0B))
+                PbProtocol.CMD_PRODUCTION_CODE -> t.emitFrame(PbProtocol.CMD_PRODUCTION_CODE, "PROD999".encodeToByteArray())
+                PbProtocol.CMD_BATTERY_CODE -> t.emitFrame(PbProtocol.CMD_BATTERY_CODE, byteArrayOf(0x00) + "ATLD999".encodeToByteArray())
+                PbProtocol.CMD_SET_TIMESTAMP -> t.emitFrame(PbProtocol.CMD_SET_TIMESTAMP, byteArrayOf(0x00))
+                PbProtocol.CMD_DEVICE_TIMESTAMP -> t.emitFrame(PbProtocol.CMD_DEVICE_TIMESTAMP, byteArrayOf(10, 0, 0, 0))
+                PbProtocol.CMD_PRODUCTION_TIME -> t.emitFrame(PbProtocol.CMD_PRODUCTION_TIME, byteArrayOf(20, 0, 0, 0))
+            }
+        }
+        val state = SharedUiState(transport, FakePlatform(), mainDispatcher = dispatcher)
+        try {
+            state.updateAutoPollPaused(true)
+            assertTrue(state.autoPollPaused)
+            assertTrue(state.logs.any { it.message.contains("已暂停自动轮询") })
+
+            state.connectDevice(MidiDeviceDescriptor(id = "1", name = "CH9347"))
+            advanceUntilIdle()
+            assertEquals(dev.bot.ineffa.voltear.shared.protocol.ProtocolSession.State.AUTHED, state.connectionState)
+            state.sendTestCommand(PbProtocol.CMD_FIXED_INFO)
+            advanceUntilIdle()
+
+            val result = state.lastCommandResult
+            assertTrue(result != null && result.success)
+            assertTrue(result.parsedSummary.contains("LPB200-JD"))
+            assertTrue(state.diagnostics.rxBytes > 0L)
+
+            state.disconnectSession()
+            advanceUntilIdle()
+            assertTrue(state.manualDisconnectHold)
+            assertEquals("已手动断开", state.status)
+
+            state.onUsbDeviceAttached()
+            assertFalse(state.manualDisconnectHold)
+        } finally {
+            state.dispose()
+        }
+    }
 }
