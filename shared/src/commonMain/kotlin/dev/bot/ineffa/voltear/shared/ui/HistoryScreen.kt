@@ -362,7 +362,7 @@ private fun SnapshotRowCard(
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = SnapshotCodec.formatTimestamp(snapshot.connectedAt),
+                    text = snapshotDeviceTitle(snapshot),
                     fontSize = ts.body1.fontSize,
                     fontWeight = FontWeight.Medium,
                     color = colors.onSurface,
@@ -371,7 +371,7 @@ private fun SnapshotRowCard(
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = snapshotDeviceTitle(snapshot),
+                    text = SnapshotCodec.formatTimestamp(snapshot.connectedAt),
                     fontSize = ts.footnote1.fontSize,
                     color = colors.onSurfaceVariantSummary,
                     maxLines = 1,
@@ -541,55 +541,41 @@ private fun SnapshotDetailContent(snapshot: ConnectionSnapshot) {
         "异常记录"
     }
 
-    GroupTitle("状态")
+    val (headline, metaLine) = deviceIdentityTexts(
+        productId = snapshot.productId.takeIf { it != 0 },
+        fallbackHeadline = snapshot.modelLabel.ifEmpty { "未读取设备" },
+        fallbackMeta = "未读取产品信息",
+    )
+    DeviceIdentityCard(
+        headline = headline,
+        metaLine = metaLine,
+        modifier = Modifier.fillMaxWidth(),
+    )
+
+    Spacer(Modifier.height(12.dp))
+    SocOverviewRow(
+        statusLabel = "快照电量",
+        statusHighlighted = false,
+        soc = if (hasDynamic) snapshot.soc else null,
+        remainingCapacity = if (snapshot.fullChargeCapacity > 0) snapshot.remainingCapacity else null,
+        fullChargeCapacity = if (snapshot.fullChargeCapacity > 0) snapshot.fullChargeCapacity else null,
+        soh = if (hasDynamic) snapshot.soh else null,
+        chargeLabel = if (hasDynamic) formatChargeState(snapshot.currentMa) else null,
+    )
+
+    Spacer(Modifier.height(16.dp))
+    GroupTitle("快照状态")
     Spacer(Modifier.height(8.dp))
-    SettingsCard {
-        ValueLine("电量 SOC", if (hasDynamic) "${snapshot.soc}%" else "未读取")
-        ValueLine("健康度 SOH", if (hasDynamic) "${snapshot.soh}%" else "未读取")
-        ValueLine(
-            "容量",
-            if (snapshot.fullChargeCapacity > 0) "${snapshot.remainingCapacity} / ${snapshot.fullChargeCapacity} mAh"
-            else "未读取",
-        )
-        ValueLine("电压", if (hasDynamic) formatVoltageMv(snapshot.voltageMv) else "未读取")
-        ValueLine(
-            "电流",
-            if (hasDynamic) {
-                val stateLabel = when {
-                    snapshot.currentMa > 10 -> "（充电）"
-                    snapshot.currentMa < -10 -> "（放电）"
-                    else -> "（静置）"
-                }
-                "${snapshot.currentMa} mA$stateLabel"
-            } else {
-                "未读取"
-            },
-        )
-        ValueLine(
-            "当时功率",
-            if (hasDynamic) formatPowerW(snapshot.voltageMv, snapshot.currentMa) else "未读取",
-        )
-        ValueLine(
-            "电芯温度",
-            if (hasDynamic) {
-                if (snapshot.cellMinTemp == snapshot.cellMaxTemp) "${snapshot.cellMaxTemp} ℃"
-                else "${snapshot.cellMinTemp} ~ ${snapshot.cellMaxTemp} ℃"
-            } else {
-                "未读取"
-            },
-        )
-        ValueLine("MOS 温度", if (hasDynamic) "${snapshot.mosMaxTemp} ℃" else "未读取")
-        ValueLine("循环次数", if (hasDynamic) "${snapshot.cycleCount} 次" else "未读取")
-        ValueLine("故障次数", if (hasDynamic) "${snapshot.faultCount} 次" else "未读取")
-        ValueLine(
-            "最后故障码",
-            when {
-                !hasDynamic -> "未读取"
-                snapshot.lastFaultCode == 0 -> "无"
-                else -> "${formatByteHex(snapshot.lastFaultCode)} ${PbProtocol.faultName(snapshot.lastFaultCode)}"
-            },
-        )
-    }
+    TelemetryMetricsGrid(
+        hasDynamic = hasDynamic,
+        voltageMv = snapshot.voltageMv,
+        currentMa = snapshot.currentMa,
+        cellMinTemp = snapshot.cellMinTemp,
+        cellMaxTemp = snapshot.cellMaxTemp,
+        mosMaxTemp = snapshot.mosMaxTemp,
+        cycleCount = snapshot.cycleCount,
+        faultCount = snapshot.faultCount,
+    )
 
     Spacer(Modifier.height(16.dp))
     GroupTitle(cellVoltageHeader(snapshot.cellsMv))
@@ -599,6 +585,15 @@ private fun SnapshotDetailContent(snapshot: ConnectionSnapshot) {
     Spacer(Modifier.height(16.dp))
     GroupTitle(faultHeader)
     Spacer(Modifier.height(8.dp))
+    if (hasDynamic && snapshot.lastFaultCode != 0) {
+        SettingsCard {
+            ValueLine(
+                "最后故障码",
+                "${formatByteHex(snapshot.lastFaultCode)} ${PbProtocol.faultName(snapshot.lastFaultCode)}",
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+    }
     Card(
         modifier = Modifier.fillMaxWidth(),
         cornerRadius = 16.dp,
@@ -665,40 +660,23 @@ private fun SnapshotDetailContent(snapshot: ConnectionSnapshot) {
     BatteryCodesCard(snapshot.batteryCodes)
 
     Spacer(Modifier.height(16.dp))
-    GroupTitle("设备与固件")
-    Spacer(Modifier.height(8.dp))
-    SettingsCard {
-        if (snapshot.productId == 0) {
-            SettingsRow(
-                title = "产品名称",
-                summary = snapshot.modelLabel.ifEmpty { "未读取" },
-            )
-        } else {
-            SettingsRow(
-                title = "产品名称",
-                summary = PbProtocol.productName(snapshot.productId),
-            )
-            ValueLine("型号", PbProtocol.modelName(snapshot.productId))
-            ValueLine("产品 ID", formatProductIdHex(snapshot.productId))
-        }
-        ValueLine("硬件版本", snapshot.hwVersion.ifEmpty { "未读取" })
-        ValueLine("BOOT 版本", snapshot.bootVersion.ifEmpty { "未读取" })
-        ValueLine("APP 版本", snapshot.appVersion.ifEmpty { "未读取" })
-        ValueLine("生产时间", snapshot.productionTime.ifEmpty { "未查询" })
-        ValueLine("设备时间", snapshot.deviceTime.ifEmpty { "未查询" })
-        SettingsRow(
-            title = "生产编码",
-            summary = snapshot.productionCode.ifEmpty { "未查询" },
-        )
-    }
+    FirmwareInfoSection(
+        hwVersion = snapshot.hwVersion,
+        bootVersion = snapshot.bootVersion,
+        appVersion = snapshot.appVersion,
+        productionTime = snapshot.productionTime,
+        deviceTime = snapshot.deviceTime,
+        productionCode = snapshot.productionCode,
+        emptyVersionText = "未读取",
+    )
 }
 
 private fun snapshotDeviceTitle(snapshot: ConnectionSnapshot): String {
     val id = snapshot.productId
     if (id == 0) return snapshot.modelLabel.ifEmpty { "未读取设备" }
     val model = PbProtocol.modelName(id)
-    val cn = PbProtocol.productName(id)
-    return if (cn == "酷态科移动电源") model else "$cn($model)"
+    val knownName = PbProtocol.knownProductName(id)
+    return if (knownName != null) "$knownName · $model" else model
 }
 
 private fun snapshotCountsLine(snapshot: ConnectionSnapshot): String? {

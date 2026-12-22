@@ -7,12 +7,14 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -33,8 +35,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.bot.ineffa.voltear.shared.protocol.PbProtocol
 import kotlin.math.abs
 import top.yukonga.miuix.kmp.basic.BasicComponent
@@ -330,6 +334,7 @@ fun ValueLine(
                 text = value,
                 fontSize = ts.body1.fontSize,
                 color = colors.onSurfaceVariantSummary,
+                textAlign = TextAlign.End,
             )
         },
     )
@@ -710,6 +715,293 @@ fun BatteryCodesCard(codes: List<String>) {
                     CodeMetaRow("生产日期", info.productionDate)
                 }
             }
+        }
+    }
+}
+
+internal fun formatChargeState(currentMa: Int): String = when {
+    currentMa > 10 -> "充电中"
+    currentMa < -10 -> "放电中"
+    else -> "静置"
+}
+
+internal fun deviceIdentityTexts(
+    productId: Int?,
+    fallbackHeadline: String,
+    fallbackMeta: String,
+): Pair<String, String> {
+    if (productId == null) return fallbackHeadline to fallbackMeta
+    val knownName = PbProtocol.knownProductName(productId)
+    val headline = when {
+        knownName != null -> knownName
+        PbProtocol.isKnownModel(productId) -> PbProtocol.modelName(productId)
+        else -> "未知型号"
+    }
+    val metaLine = if (knownName != null) {
+        "型号 ${PbProtocol.modelName(productId)} · ${formatProductIdHex(productId)}"
+    } else {
+        "${PbProtocol.productName(productId)} · ${formatProductIdHex(productId)}"
+    }
+    return headline to metaLine
+}
+
+@Composable
+fun DeviceIdentityCard(
+    headline: String,
+    metaLine: String,
+    badge: String? = null,
+    fillHeight: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MiuixTheme.colorScheme
+    val ts = MiuixTheme.textStyles
+    Card(
+        modifier = modifier,
+        cornerRadius = 18.dp,
+        insideMargin = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+        Row(
+            modifier = if (fillHeight) {
+                Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight()
+            } else {
+                Modifier.fillMaxWidth()
+            },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = headline,
+                    fontSize = ts.title4.fontSize,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.onSurface,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = metaLine,
+                    fontSize = ts.footnote1.fontSize,
+                    color = colors.onSurfaceVariantSummary,
+                )
+            }
+            if (!badge.isNullOrEmpty()) {
+                Spacer(Modifier.width(10.dp))
+                Chip(badge)
+            }
+        }
+    }
+}
+
+@Composable
+fun SocOverviewRow(
+    statusLabel: String,
+    statusHighlighted: Boolean,
+    soc: Int?,
+    remainingCapacity: Int?,
+    fullChargeCapacity: Int?,
+    soh: Int?,
+    chargeLabel: String?,
+) {
+    val colors = MiuixTheme.colorScheme
+    val ts = MiuixTheme.textStyles
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Card(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight(),
+            cornerRadius = 18.dp,
+            insideMargin = PaddingValues(16.dp),
+        ) {
+            Column(modifier = Modifier.fillMaxHeight()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = statusLabel,
+                        fontSize = ts.body2.fontSize,
+                        fontWeight = FontWeight.Medium,
+                        color = if (statusHighlighted) colors.primary else colors.onSurfaceVariantSummary,
+                    )
+                    if (!chargeLabel.isNullOrEmpty()) {
+                        Spacer(Modifier.weight(1f))
+                        Chip(chargeLabel)
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        text = soc?.toString() ?: "--",
+                        fontSize = 44.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.onSurface,
+                    )
+                    Text(
+                        text = "%",
+                        fontSize = ts.title3.fontSize,
+                        color = colors.onSurfaceVariantSummary,
+                        modifier = Modifier.padding(start = 2.dp, bottom = 6.dp),
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                Spacer(Modifier.height(12.dp))
+                ProgressBar(
+                    progress = (soc ?: 0) / 100f,
+                    tint = colors.primary,
+                    track = colors.secondaryContainer,
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            ChipCard(
+                label = "容量",
+                value = if (remainingCapacity != null && fullChargeCapacity != null) {
+                    "$remainingCapacity / $fullChargeCapacity"
+                } else {
+                    "--"
+                },
+                chip = "mAh",
+                modifier = Modifier.weight(1f),
+            )
+            ChipCard(
+                label = "健康度",
+                value = soh?.let { "$it%" } ?: "--",
+                chip = "SOH",
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+fun TelemetryMetricsGrid(
+    hasDynamic: Boolean,
+    voltageMv: Int,
+    currentMa: Int,
+    cellMinTemp: Int,
+    cellMaxTemp: Int,
+    mosMaxTemp: Int,
+    cycleCount: Int,
+    faultCount: Int,
+) {
+    val colors = MiuixTheme.colorScheme
+    val maxTemp = if (hasDynamic) maxOf(cellMaxTemp, mosMaxTemp) else null
+    val thermalLabel = when {
+        maxTemp == null -> null
+        maxTemp >= 60 -> "过热"
+        maxTemp >= 45 -> "偏高"
+        else -> null
+    }
+    val thermalBg = when (thermalLabel) {
+        "过热" -> colors.error.copy(alpha = 0.14f)
+        "偏高" -> Color(0xFFFF9F0A).copy(alpha = 0.16f)
+        else -> colors.secondaryContainer
+    }
+    val thermalFg = when (thermalLabel) {
+        "过热" -> colors.error
+        "偏高" -> Color(0xFFD97706)
+        else -> colors.onSecondaryContainer
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        KVCard(
+            title = "电气",
+            chip = if (hasDynamic) formatPowerW(voltageMv, currentMa) else null,
+            rows = listOf(
+                "电压" to (if (hasDynamic) formatVoltageMv(voltageMv) else "--"),
+                "电流" to (if (hasDynamic) "$currentMa mA" else "--"),
+            ),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight(),
+        )
+        KVCard(
+            title = "温度",
+            chip = thermalLabel,
+            chipContainerColor = thermalBg,
+            chipContentColor = thermalFg,
+            rows = listOf(
+                "电芯" to (if (hasDynamic) {
+                    if (cellMinTemp == cellMaxTemp) "$cellMaxTemp ℃"
+                    else "$cellMinTemp ~ $cellMaxTemp ℃"
+                } else {
+                    "--"
+                }),
+                "MOS" to (if (hasDynamic) "$mosMaxTemp ℃" else "--"),
+            ),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight(),
+        )
+    }
+    Spacer(Modifier.height(12.dp))
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        StatCard(
+            label = "循环次数",
+            value = if (hasDynamic) "$cycleCount 次" else "--",
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight(),
+        )
+        StatCard(
+            label = "故障次数",
+            value = if (hasDynamic) "$faultCount 次" else "--",
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight(),
+        )
+    }
+}
+
+@Composable
+fun FirmwareInfoSection(
+    hwVersion: String,
+    bootVersion: String,
+    appVersion: String,
+    productionTime: String,
+    deviceTime: String,
+    productionCode: String,
+    productionCodeRaw: String = "",
+    emptyVersionText: String = "--",
+) {
+    GroupTitle("固件与出厂信息")
+    Spacer(Modifier.height(8.dp))
+    SettingsCard {
+        ValueLine("硬件版本", hwVersion.ifEmpty { emptyVersionText })
+        ValueLine("BOOT 版本", bootVersion.ifEmpty { emptyVersionText })
+        ValueLine("APP 版本", appVersion.ifEmpty { emptyVersionText })
+        ValueLine("生产时间", productionTime.ifEmpty { "未查询" })
+        ValueLine("设备时间", deviceTime.ifEmpty { "未查询" })
+        when {
+            productionCode.isNotEmpty() -> ValueLine("生产编码", productionCode)
+            productionCodeRaw.isNotEmpty() -> ValueLine(
+                label = "生产编码",
+                value = "无法解码",
+                summary = productionCodeRaw,
+            )
+            else -> ValueLine("生产编码", "未查询")
         }
     }
 }

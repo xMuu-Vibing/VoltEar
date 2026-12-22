@@ -6,23 +6,27 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import dev.bot.ineffa.voltear.shared.protocol.FaultQueryStatus
 import dev.bot.ineffa.voltear.shared.protocol.PbProtocol
 import dev.bot.ineffa.voltear.shared.protocol.ProtocolSession
 import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Refresh
+import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -55,10 +59,10 @@ fun DeviceScreen(
             Spacer(Modifier.height(16.dp))
             ConnectionGuideSection(state)
         } else {
-            DeviceIdentityCard(state)
+            DeviceHeaderRow(state = state, onRefresh = { state.refresh() })
 
             Spacer(Modifier.height(12.dp))
-            StatusDashboard(state = state, onRefresh = { state.refresh() })
+            StatusDashboard(state = state)
 
             if (state.connectionState != ProtocolSession.State.AUTHED && state.devices.isNotEmpty()) {
                 Spacer(Modifier.height(16.dp))
@@ -78,7 +82,16 @@ fun DeviceScreen(
             BatteryInfoSection(state)
 
             Spacer(Modifier.height(16.dp))
-            DeviceAndFirmwareSection(state)
+            FirmwareInfoSection(
+                hwVersion = state.fixed?.hwText().orEmpty(),
+                bootVersion = state.fixed?.bootText().orEmpty(),
+                appVersion = state.fixed?.appText().orEmpty(),
+                productionTime = state.productionTime,
+                deviceTime = state.deviceTime,
+                productionCode = state.productionCode,
+                productionCodeRaw = state.productionCodeRaw,
+                emptyVersionText = "--",
+            )
         }
     }
 }
@@ -234,244 +247,126 @@ private fun ConnectionGuideSection(state: SharedUiState) {
 }
 
 @Composable
-private fun DeviceIdentityCard(state: SharedUiState) {
-    val fixed = state.fixed
-    val colors = MiuixTheme.colorScheme
-    val ts = MiuixTheme.textStyles
-    val knownName = fixed?.let { PbProtocol.knownProductName(it.productId) }
-    val headline = when {
-        fixed == null -> "已连接设备"
-        knownName != null -> knownName
-        PbProtocol.isKnownModel(fixed.productId) -> PbProtocol.modelName(fixed.productId)
-        else -> "未知型号"
-    }
-    val metaLine = when {
-        fixed == null -> if (state.connectionState == ProtocolSession.State.AUTHED) {
-            "正在读取产品信息…"
-        } else {
-            "未读取产品信息"
-        }
-        knownName != null -> "型号 ${PbProtocol.modelName(fixed.productId)} · ${formatProductIdHex(fixed.productId)}"
-        else -> "${PbProtocol.productName(fixed.productId)} · ${formatProductIdHex(fixed.productId)}"
-    }
-
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        cornerRadius = 18.dp,
-        insideMargin = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = headline,
-                    fontSize = ts.title4.fontSize,
-                    fontWeight = FontWeight.Medium,
-                    color = colors.onSurface,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = metaLine,
-                    fontSize = ts.footnote1.fontSize,
-                    color = colors.onSurfaceVariantSummary,
-                )
-            }
-            val mode = state.transportMode
-            if (mode != null) {
-                Spacer(Modifier.width(10.dp))
-                Chip(mode.label)
-            }
-        }
-    }
-}
-
-@Composable
-private fun StatusDashboard(
+private fun DeviceHeaderRow(
     state: SharedUiState,
     onRefresh: () -> Unit,
 ) {
-    val dynamic = state.dynamic
-    val authed = state.connectionState == ProtocolSession.State.AUTHED
-    val colors = MiuixTheme.colorScheme
-    val ts = MiuixTheme.textStyles
-    val chargeLabel = dynamic?.let {
-        when {
-            it.current > 10 -> "充电中"
-            it.current < -10 -> "放电中"
-            else -> "静置"
-        }
-    }
-
+    val (headline, metaLine) = deviceIdentityTexts(
+        productId = state.fixed?.productId,
+        fallbackHeadline = "已连接设备",
+        fallbackMeta = if (state.connectionState == ProtocolSession.State.AUTHED) {
+            "正在读取产品信息…"
+        } else {
+            "未读取产品信息"
+        },
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(IntrinsicSize.Min),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Card(
+        DeviceIdentityCard(
+            headline = headline,
+            metaLine = metaLine,
+            badge = state.transportMode?.label,
+            fillHeight = true,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight(),
-            cornerRadius = 18.dp,
-            insideMargin = PaddingValues(16.dp),
-            showIndication = true,
-            onClick = onRefresh,
-        ) {
-            Column(modifier = Modifier.fillMaxHeight()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = if (authed) "运行中" else "已暂停",
-                        fontSize = ts.body2.fontSize,
-                        fontWeight = FontWeight.Medium,
-                        color = if (authed) colors.primary else colors.onSurfaceVariantSummary,
-                    )
-                    if (chargeLabel != null) {
-                        Spacer(Modifier.weight(1f))
-                        Chip(chargeLabel)
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Text(
-                        text = dynamic?.soc?.toString() ?: "--",
-                        fontSize = 44.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = colors.onSurface,
-                    )
-                    Text(
-                        text = "%",
-                        fontSize = ts.title3.fontSize,
-                        color = colors.onSurfaceVariantSummary,
-                        modifier = Modifier.padding(start = 2.dp, bottom = 6.dp),
-                    )
-                }
-                Spacer(Modifier.height(12.dp))
-                ProgressBar(
-                    progress = (dynamic?.soc ?: 0) / 100f,
-                    tint = colors.primary,
-                    track = colors.secondaryContainer,
-                )
-                Spacer(Modifier.weight(1f))
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = when {
-                        state.isRefreshing -> "正在刷新…"
-                        authed -> "点击刷新数据"
-                        else -> "点击重新连接"
-                    },
-                    fontSize = ts.footnote2.fontSize,
-                    color = colors.onSurfaceVariantSummary,
-                )
-            }
-        }
+        )
+        RefreshActionCard(
+            authed = state.connectionState == ProtocolSession.State.AUTHED,
+            isRefreshing = state.isRefreshing,
+            onRefresh = onRefresh,
+            modifier = Modifier.fillMaxHeight(),
+        )
+    }
+}
 
+@Composable
+private fun RefreshActionCard(
+    authed: Boolean,
+    isRefreshing: Boolean,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MiuixTheme.colorScheme
+    val ts = MiuixTheme.textStyles
+    val label = when {
+        isRefreshing -> "刷新中"
+        authed -> "刷新"
+        else -> "重连"
+    }
+    val contentColor = if (isRefreshing) {
+        colors.onSurfaceVariantSummary
+    } else {
+        colors.primary
+    }
+
+    Card(
+        modifier = modifier.widthIn(min = 76.dp),
+        cornerRadius = 18.dp,
+        insideMargin = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+        showIndication = true,
+        onClick = { if (!isRefreshing) onRefresh() },
+    ) {
         Column(
             modifier = Modifier
-                .weight(1f)
+                .defaultMinSize(minWidth = 56.dp)
                 .fillMaxHeight(),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
         ) {
-            ChipCard(
-                label = "容量",
-                value = dynamic?.let { "${it.remainingCapacity} / ${it.fullChargeCapacity}" } ?: "--",
-                chip = "mAh",
-                modifier = Modifier.weight(1f),
+            Icon(
+                imageVector = MiuixIcons.Symbol.Refresh.toImageVector(),
+                contentDescription = label,
+                tint = contentColor,
+                modifier = Modifier.size(20.dp),
             )
-            ChipCard(
-                label = "健康度",
-                value = dynamic?.let { "${it.soh}%" } ?: "--",
-                chip = "SOH",
-                modifier = Modifier.weight(1f),
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = label,
+                fontSize = ts.footnote2.fontSize,
+                fontWeight = FontWeight.Medium,
+                color = contentColor,
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }
+}
+
+@Composable
+private fun StatusDashboard(state: SharedUiState) {
+    val dynamic = state.dynamic
+    val authed = state.connectionState == ProtocolSession.State.AUTHED
+    SocOverviewRow(
+        statusLabel = if (authed) "运行中" else "已暂停",
+        statusHighlighted = authed,
+        soc = dynamic?.soc,
+        remainingCapacity = dynamic?.remainingCapacity,
+        fullChargeCapacity = dynamic?.fullChargeCapacity,
+        soh = dynamic?.soh,
+        chargeLabel = dynamic?.let { formatChargeState(it.current) },
+    )
 }
 
 @Composable
 private fun LiveStatusSection(state: SharedUiState) {
-    val colors = MiuixTheme.colorScheme
     val dynamic = state.dynamic
-    val maxTemp = dynamic?.let { maxOf(it.cellMaxTemp, it.mosMaxTemp) }
-    val thermalLabel = when {
-        maxTemp == null -> null
-        maxTemp >= 60 -> "过热"
-        maxTemp >= 45 -> "偏高"
-        else -> null
-    }
-    val thermalBg = when (thermalLabel) {
-        "过热" -> colors.error.copy(alpha = 0.14f)
-        "偏高" -> Color(0xFFFF9F0A).copy(alpha = 0.16f)
-        else -> colors.secondaryContainer
-    }
-    val thermalFg = when (thermalLabel) {
-        "过热" -> colors.error
-        "偏高" -> Color(0xFFD97706)
-        else -> colors.onSecondaryContainer
-    }
-
     GroupTitle("实时状态")
     Spacer(Modifier.height(8.dp))
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(IntrinsicSize.Min),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        KVCard(
-            title = "电气",
-            chip = dynamic?.let { formatPowerW(it.voltage, it.current) },
-            rows = listOf(
-                "电压" to (dynamic?.let { formatVoltageMv(it.voltage) } ?: "--"),
-                "电流" to (dynamic?.let { "${it.current} mA" } ?: "--"),
-            ),
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight(),
-        )
-        KVCard(
-            title = "温度",
-            chip = thermalLabel,
-            chipContainerColor = thermalBg,
-            chipContentColor = thermalFg,
-            rows = listOf(
-                "电芯" to (dynamic?.let {
-                    if (it.cellMinTemp == it.cellMaxTemp) "${it.cellMaxTemp} ℃"
-                    else "${it.cellMinTemp} ~ ${it.cellMaxTemp} ℃"
-                } ?: "--"),
-                "MOS" to (dynamic?.let { "${it.mosMaxTemp} ℃" } ?: "--"),
-            ),
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight(),
-        )
-    }
-    Spacer(Modifier.height(12.dp))
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(IntrinsicSize.Min),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        StatCard(
-            label = "循环次数",
-            value = dynamic?.let { "${it.cycleCount} 次" } ?: "--",
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight(),
-        )
-        StatCard(
-            label = "故障次数",
-            value = dynamic?.let { "${it.faultCount} 次" } ?: "--",
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight(),
-        )
-    }
+    TelemetryMetricsGrid(
+        hasDynamic = dynamic != null,
+        voltageMv = dynamic?.voltage ?: 0,
+        currentMa = dynamic?.current ?: 0,
+        cellMinTemp = dynamic?.cellMinTemp ?: 0,
+        cellMaxTemp = dynamic?.cellMaxTemp ?: 0,
+        mosMaxTemp = dynamic?.mosMaxTemp ?: 0,
+        cycleCount = dynamic?.cycleCount ?: 0,
+        faultCount = dynamic?.faultCount ?: 0,
+    )
 }
 
 @Composable
@@ -601,36 +496,6 @@ private fun BatteryInfoSection(state: SharedUiState) {
 
     Spacer(Modifier.height(12.dp))
     BatteryCodesCard(state.batteryCodes)
-}
-
-@Composable
-private fun DeviceAndFirmwareSection(state: SharedUiState) {
-    val fixed = state.fixed
-    val prodCodeSummary = when {
-        state.productionCode.isNotEmpty() -> state.productionCode
-        state.productionCodeRaw.isNotEmpty() -> "已收到，无法解码为文本\n${state.productionCodeRaw}"
-        else -> "未查询"
-    }
-
-    GroupTitle("设备与固件")
-    Spacer(Modifier.height(8.dp))
-    SettingsCard {
-        SettingsRow(
-            title = "产品名称",
-            summary = fixed?.let { PbProtocol.productName(it.productId) } ?: "未读取",
-        )
-        ValueLine("型号", fixed?.let { PbProtocol.modelName(it.productId) } ?: "--")
-        ValueLine("产品 ID", fixed?.let { formatProductIdHex(it.productId) } ?: "--")
-        ValueLine("硬件版本", fixed?.hwText() ?: "--")
-        ValueLine("BOOT 版本", fixed?.bootText() ?: "--")
-        ValueLine("APP 版本", fixed?.appText() ?: "--")
-        ValueLine("生产时间", state.productionTime.ifEmpty { "未查询" })
-        ValueLine("设备时间", state.deviceTime.ifEmpty { "未查询" })
-        SettingsRow(
-            title = "生产编码",
-            summary = prodCodeSummary,
-        )
-    }
 }
 
 @Composable
