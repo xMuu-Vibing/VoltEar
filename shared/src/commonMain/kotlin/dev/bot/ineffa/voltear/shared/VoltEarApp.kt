@@ -43,8 +43,8 @@ import dev.bot.ineffa.voltear.shared.ui.SharedUiState
 import dev.bot.ineffa.voltear.shared.ui.SupportedDevicesScreen
 
 @Composable
-fun VoltEarApp(transport: MidiTransport, appVersion: String = "未知") {
-    val state = remember(transport, appVersion) { SharedUiState(transport, appVersion) }
+fun VoltEarApp(transport: MidiTransport) {
+    val state = remember(transport) { SharedUiState(transport) }
     DisposableEffect(state) { onDispose { state.dispose() } }
 
     MiuixTheme(controller = remember { ThemeController() }) {

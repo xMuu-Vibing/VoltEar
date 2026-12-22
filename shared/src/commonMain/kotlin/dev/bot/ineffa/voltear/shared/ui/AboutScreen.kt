@@ -5,13 +5,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import dev.bot.ineffa.voltear.shared.AppInfo
 import top.yukonga.miuix.kmp.basic.Text
 
 @Composable
 fun AboutScreen(state: SharedUiState) {
     AppPage("关于") {
         Text("VoltEar")
-        Text("App 版本：${state.appVersion}")
+        Text("App 版本：${AppInfo.VERSION_LABEL}")
 
         SectionTitle("开源许可")
         SettingsCard {

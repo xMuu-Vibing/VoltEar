@@ -11,6 +11,6 @@ class CmpActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val transport = AndroidMidiTransport(applicationContext)
-        setContent { VoltEarApp(transport, BuildConfig.VERSION_NAME + "（" + BuildConfig.VERSION_CODE + "）") }
+        setContent { VoltEarApp(transport) }
     }
 }
