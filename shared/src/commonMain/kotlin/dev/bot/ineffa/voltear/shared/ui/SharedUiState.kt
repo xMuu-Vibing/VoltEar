@@ -12,11 +12,15 @@ import dev.bot.ineffa.voltear.shared.PlatformServices
 import dev.bot.ineffa.voltear.shared.SnapshotCodec
 import dev.bot.ineffa.voltear.shared.SnapshotRepository
 import dev.bot.ineffa.voltear.shared.formatClockTime
+import dev.bot.ineffa.voltear.shared.protocol.CommandResult
+import dev.bot.ineffa.voltear.shared.protocol.CrcPolicy
 import dev.bot.ineffa.voltear.shared.protocol.FaultQueryStatus
 import dev.bot.ineffa.voltear.shared.protocol.PbProtocol
 import dev.bot.ineffa.voltear.shared.protocol.ProtocolSession
 import dev.bot.ineffa.voltear.shared.protocol.QuerySnapshot
+import dev.bot.ineffa.voltear.shared.protocol.SessionDiagnostics
 import dev.bot.ineffa.voltear.shared.protocol.TransportMode
+import dev.bot.ineffa.voltear.shared.protocol.TransportModeOverride
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -35,7 +39,7 @@ import kotlin.concurrent.Volatile
 import kotlin.time.Clock
 
 enum class RootPage { DEVICE, HISTORY, DEBUG, ABOUT }
-enum class DetailPage { LOGS, LICENSES, SUPPORTED_DEVICES, SNAPSHOT_DETAIL }
+enum class DetailPage { LOGS, BATTERY_DECODER, FRAME_INSPECTOR, LICENSES, SUPPORTED_DEVICES, SNAPSHOT_DETAIL }
 
 data class LogEntry(
     val id: Long,
@@ -68,6 +72,15 @@ class SharedUiState(
     var faultQueryStatus by mutableStateOf(FaultQueryStatus.UNQUERIED)
     var isRefreshing by mutableStateOf(false)
     var isBusy by mutableStateOf(false)
+    var isSendingCommand by mutableStateOf(false)
+    var autoPollPaused by mutableStateOf(false)
+        private set
+    var manualDisconnectHold by mutableStateOf(false)
+    var crcPolicy by mutableStateOf(CrcPolicy.COMPAT_STRICT_CRITICAL)
+    var transportModeOverride by mutableStateOf(TransportModeOverride.AUTO)
+    var diagnostics by mutableStateOf(SessionDiagnostics())
+    var lastCommandResult by mutableStateOf<CommandResult?>(null)
+    var connectedDeviceLabel by mutableStateOf("")
     var appActive by mutableStateOf(true)
     var exportMessage by mutableStateOf("")
     var storageError by mutableStateOf("")
@@ -113,7 +126,7 @@ class SharedUiState(
                     ProtocolSession.State.AUTHED -> session.transportMode()
                 }
                 status = when (state) {
-                    ProtocolSession.State.IDLE -> "未连接"
+                    ProtocolSession.State.IDLE -> if (manualDisconnectHold) "已手动断开" else "未连接"
                     ProtocolSession.State.CONNECTING -> "连接中"
                     ProtocolSession.State.CONNECTED -> "已连接，未认证 · ${session.transportMode().label}"
                     ProtocolSession.State.AUTHED -> "已认证 · ${session.transportMode().label}"
@@ -223,6 +236,12 @@ class SharedUiState(
             }
         }
 
+        override fun onDiagnostics(diagnostics: SessionDiagnostics) {
+            onMain {
+                this@SharedUiState.diagnostics = diagnostics
+            }
+        }
+
         override fun onLog(line: String) {
             onMain { appendLog(line) }
         }
@@ -300,6 +319,7 @@ class SharedUiState(
     }
 
     fun onUsbDeviceAttached() {
+        manualDisconnectHold = false
         blockedUntil = 0L
         failCount = 0
         if (started && !disposed) {
@@ -313,6 +333,7 @@ class SharedUiState(
             if (!operationMutex.tryLock()) return@launch
             isBusy = true
             try {
+                manualDisconnectHold = false
                 blockedUntil = 0L
                 failCount = 0
                 if (session.state() == ProtocolSession.State.AUTHED) {
@@ -357,10 +378,88 @@ class SharedUiState(
             if (!operationMutex.tryLock()) return@launch
             isBusy = true
             try {
+                manualDisconnectHold = false
                 blockedUntil = 0L
                 failCount = 0
                 connectDeviceInternal(device)
             } finally {
+                isBusy = false
+                operationMutex.unlock()
+            }
+        }
+    }
+
+    fun updateAutoPollPaused(paused: Boolean) {
+        if (autoPollPaused == paused) return
+        autoPollPaused = paused
+        appendLog(if (paused) "已暂停自动轮询" else "已恢复自动轮询")
+        if (!paused && started && !disposed) {
+            pollWake.trySend(Unit)
+        }
+    }
+
+    fun updateCrcPolicy(policy: CrcPolicy) {
+        crcPolicy = policy
+        session.setCrcPolicy(policy)
+    }
+
+    fun updateTransportModeOverride(override: TransportModeOverride) {
+        transportModeOverride = override
+        session.setTransportModeOverride(override)
+    }
+
+    fun disconnectSession() {
+        if (disposed || operationMutex.isLocked) return
+        uiScope.launch {
+            if (!operationMutex.tryLock()) return@launch
+            isBusy = true
+            try {
+                manualDisconnectHold = true
+                ++activeAttemptId
+                cancelRefreshTimeout()
+                isRefreshing = false
+                session.close("")
+                appendLog("已手动断开连接")
+                status = "已手动断开"
+                diagnostics = session.diagnostics()
+            } finally {
+                isBusy = false
+                operationMutex.unlock()
+            }
+        }
+    }
+
+    fun sendTestCommand(command: Int, payload: ByteArray? = null) {
+        if (disposed || isBusy || operationMutex.isLocked) return
+        val payloadCopy = payload?.copyOf()
+        uiScope.launch {
+            if (!operationMutex.tryLock()) return@launch
+            isBusy = true
+            isSendingCommand = true
+            pollPausedUntil = nowMs() + DEBUG_POLL_PAUSE_MS
+            try {
+                lastCommandResult = session.sendRawCommand(command, payloadCopy)
+                diagnostics = session.diagnostics()
+            } finally {
+                isSendingCommand = false
+                isBusy = false
+                operationMutex.unlock()
+            }
+        }
+    }
+
+    fun queryFaultRecordsDebug() {
+        if (disposed || isBusy || operationMutex.isLocked) return
+        uiScope.launch {
+            if (!operationMutex.tryLock()) return@launch
+            isBusy = true
+            isSendingCommand = true
+            pollPausedUntil = nowMs() + DEBUG_POLL_PAUSE_MS
+            try {
+                lastCommandResult = session.queryFaultRecordsManual()
+                diagnostics = session.diagnostics()
+            } finally {
+                isSendingCommand = false
                 isBusy = false
                 operationMutex.unlock()
             }
@@ -450,6 +549,10 @@ class SharedUiState(
         }
     }
 
+    fun copyText(label: String, text: String): String =
+        platform.copyText(label, text)
+            .getOrElse { "复制失败：${it.message ?: it::class.simpleName}" }
+
     fun copyLogEntry(entry: LogEntry): String {
         val text = "${entry.time}  ${entry.message}"
         return platform.copyText("VoltEar 日志", text)
@@ -504,6 +607,7 @@ class SharedUiState(
     private suspend fun scanLoop() {
         while (currentCoroutineContext().isActive && !disposed) {
             if (appActive &&
+                !manualDisconnectHold &&
                 session.state() == ProtocolSession.State.IDLE &&
                 !isBusy &&
                 !operationMutex.isLocked &&
@@ -540,6 +644,7 @@ class SharedUiState(
     private suspend fun pollLoop() {
         while (currentCoroutineContext().isActive && !disposed) {
             if (appActive &&
+                !autoPollPaused &&
                 session.state() == ProtocolSession.State.AUTHED &&
                 !isBusy &&
                 !operationMutex.isLocked &&
@@ -592,7 +697,8 @@ class SharedUiState(
         connStart = id
         pollPausedUntil = 0L
         val attemptId = ++activeAttemptId
-        status = "正在连接 ${describeDevice(device)}"
+        connectedDeviceLabel = describeDevice(device)
+        status = "正在连接 $connectedDeviceLabel"
         try {
             val ok = session.connect(device)
             if (!ok) {
@@ -755,6 +861,7 @@ class SharedUiState(
         const val POLL_INTERVAL_MS = 2_000L
         const val REFRESH_TIMEOUT_MS = 6_000L
         const val POLL_PAUSE_ON_REFRESH_MS = 8_000L
+        const val DEBUG_POLL_PAUSE_MS = 3_000L
         const val BACKOFF_STEP_MS = 5_000L
         const val BACKOFF_MAX_MS = 30_000L
     }
