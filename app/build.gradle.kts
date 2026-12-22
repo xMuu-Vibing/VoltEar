@@ -19,8 +19,8 @@ android {
         applicationId = "dev.bot.ineffa.voltear"
         minSdk = 24
         targetSdk = 36
-        versionCode = 87
-        versionName = "3.35.2"
+        versionCode = 88
+        versionName = "4.0.0"
     }
 
     signingConfigs {
